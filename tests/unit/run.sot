@@ -1,0 +1,27 @@
+// Tests of programs that start others get replies instead of real programs.
+fn branch(git: Run) -> str! {
+  let r = git.start(["branch", "--show-current"], "")?
+  if r.status != 0 { return err(r.errors.trim()) }
+  return ok(r.output.trim())
+}
+
+test "a reply, and what was started" (run: Run) {
+  let git = (run.only("git") ?? panic("only")).with_env("LANG", "C") ?? panic("env")
+  run.reply(ok(Exit(status: 0, output: "main\n", errors: "")))
+  run.reply(ok(Exit(status: 128, output: "", errors: "fatal: not a repository\n")))
+  run.reply(err("too slow", ErrorKind.Timeout))
+  assert (branch(git) ?? "") == "main"
+  match branch(git) { ok(_) => panic("status") err(why) => assert why == "fatal: not a repository" }
+  match branch(git) { ok(_) => panic("late") err(why, kind) => assert why.contains("too slow") && kind == ErrorKind.Timeout }
+  let all = run.started()
+  assert all.len() == 3
+  assert all[0] == Start(program: "git", args: ["branch", "--show-current"], input: "", env: ["LANG": "C"])
+}
+
+test "limits hold, and what they refuse takes no reply" (run: Run) {
+  match run.start([], "") { ok(_) => panic("any") err(_, kind) => assert kind == ErrorKind.Invalid }
+  let git = run.only("git") ?? panic("only")
+  match git.only("sh") { ok(_) => panic("sh") err(_, kind) => assert kind == ErrorKind.Denied }
+  match git.start(["a\0b"], "") { ok(_) => panic("zero") err(_, kind) => assert kind == ErrorKind.Invalid }
+  assert run.started().len() == 0
+}

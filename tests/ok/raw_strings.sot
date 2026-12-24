@@ -1,0 +1,19 @@
+use "std/regex" as regex
+use "std/json" as json
+const DATE = r"^(\d{4})-(\d\d)$"
+
+fn r(s: str) -> str { return "r({s})" }
+
+fn main(io: Console) -> void! {
+  io.print(r"\n {x} }} \")
+  io.print(r#"{"a": "b"}"# + r"" + r##"a "# b"##)
+  assert r"\d{4}" == "\\d{{4}}" && r#"""# == "\"" && DATE.len() == 16 && r"é// no comment" == "é// no comment"
+  let m = regex.find(regex.compile(DATE)?, "2026-12") ?? return err("no match")
+  io.print((m.groups[1] ?? "") + " {r"{in}".len()} {json.parse(r#"{"n": [1, 2]}"#)?.text()}")
+  let r = "name"
+  io.print("{r}" + r)
+  io.print(["x": r"\"][r#"x"#] ?? "none")
+  return ok()
+}
+
+test r"a \ in a name" { assert r("a") == "r(a)" }

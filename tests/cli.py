@@ -448,6 +448,101 @@ write("fns.sot", "fn inc(n: int) -> int { return n + 1 }\nfn idle(n: int) -> int
 err = run("check", "fns.sot")[2]
 assert "`idle` is never used" in err and "inc" not in err, err
 
+# ---- raw strings: brackets in them are text to every tool, and random ones mean the same as ordinary ones
+import random
+random.seed(4)
+texts = ["".join(random.choice('\\{}"#nrx0/ ab(é\'') for _ in range(random.randrange(12))) for _ in range(400)]
+def raw(t):
+    n = max([0] + [len(m) for m in __import__("re").findall('"(#*)', t)]) + ('"' in t)
+    return "r" + "#" * n + '"' + t + '"' + "#" * n
+def cooked(t): return '"' + t.replace("\\", "\\\\").replace('"', '\\"').replace("{", "{{").replace("}", "}}") + '"'
+write("raw.sot", "fn main(io: Console) {\n" + "".join("  assert %s == %s\n" % (raw(t), cooked(t)) for t in texts) + '  io.print("done")\n}\n')
+assert run("run", "raw.sot") == (0, "done\n", ""), run("run", "raw.sot")
+write("raw.sot", 'fn main(io: Console, net: Net) {\n      io.print(r"{ ( [ \\")\n if true {\nio.print(r#"" }"#)\n}\n  let _ = net.get(r"https://raw.example/{x}")\n}\n')
+run("fmt", "raw.sot")
+assert open("raw.sot").read() == 'fn main(io: Console, net: Net) {\n  io.print(r"{ ( [ \\")\n  if true {\n    io.print(r#"" }"#)\n  }\n  let _ = net.get(r"https://raw.example/{x}")\n}\n'
+assert "https://raw.example/" in run("audit", "raw.sot")[1]
+write("raw2.sot", open("raw.sot").read().replace("[ \\", "[[ \\"))
+out = run("diff", "raw.sot", "raw2.sot")[1]
+assert "access: the same" in out and "changed  fn main" in out and 'r"{ ( [[ \\"' in out, out
+write("raw3.sot", open("raw.sot").read() + '\nfn g() -> str { return r"}" }\n')
+assert run("merge", "raw.sot", "raw2.sot", "raw3.sot", "-o", "raw4.sot")[0] == 0
+out = open("raw4.sot").read()
+assert "[[ \\" in out and 'return r"}"' in out, out
+
+# ---- methods: `x.f(a)` is `f(x, a)`, or `f(mut x, a)`, and nothing else
+import re
+write("in/shop.sot", """struct Cart { ids: [int], private n: int, f: fn(int) -> int, tag: str }
+private struct Hidden { n: int }
+fn id(n: int) -> int { return n }
+fn cart() -> Cart { return Cart(ids: [1, 2, 3], n: 0, f: id, tag: "t") }
+fn at(c: Cart) -> int { return c.n }
+fn next(c: mut Cart) ensures c.n == old(c).n + 1 requires c.n < 100 { c.n += 1 }
+fn jump(c: mut Cart, n: int) -> int { c.n = n return n }
+fn push(c: mut Cart, n: int) { c.ids.push(n) }
+fn pop(c: mut Cart) -> int { return c.n }
+fn store(c: mut Cart, fs: Files) { let _ = fs.write(c.tag, "x") }
+fn sum(c: Cart, more: int) -> int requires more > 0 { return c.n +% more }
+fn hide(c: secret Cart) -> secret int { return c.n }
+private fn inner(c: Cart) -> int { return c.n }
+fn f(c: Cart, n: int) -> int { return n + 1000 }
+fn both(c: mut Cart, d: mut Cart) { d.n = c.n }
+""".replace("ensures c.n == old(c).n + 1 requires c.n < 100", "requires at(c) < 100 ensures at(c) == at(old(c)) + 1").replace("c.n = n return n", "\n  c.n = n\n  return n\n"))
+SHOP = 'use "in/shop.sot" as shop\nstruct Own { n: int, all: [int] }\nenum Way { Up, To(int) }\nfn bump(o: mut Own) { o.n = o.n +% 1 }\nfn drop(o: mut Own) { o.all = [] }\nfn size(o: Own) -> int { return o.all.len() }\nfn far(w: Way) -> int { match w { Up => return 1 To(n) => return n } }\nfn turn(w: mut Way) { w = Way.To(w.far()) }\nfn mine(c: shop.Cart) -> int { return 1 }\nfn gen<T>(x: T) -> T { return x }\n'
+def shop(body, head="fn main(io: Console, fs: Files, d: Declassify) {"):
+    write("shop.sot", SHOP + head + '\n  var c = shop.cart()\n  var o = Own(n: 0, all: [1, 2, 3])\n  var w = Way.Up\n  let fixed = o\n  ' + body + '\n}\n')
+# The same C, the same proofs and the same audit as for the plain call. In a loop, a change that the compiler
+# did not see would let it prove what is false.
+for method, plain in [
+    ("for i in 0..3 {\n io.print(str(o.all[o.n]))\n o.bump()\n }", "for i in 0..3 {\n io.print(str(o.all[o.n]))\n bump(mut o)\n }"),
+    ("if o.all.len() == 3 {\n while o.n < 9 {\n io.print(str(o.all[2]))\n o.bump()\n o.drop()\n }\n }", "if o.all.len() == 3 {\n while o.n < 9 {\n io.print(str(o.all[2]))\n bump(mut o)\n drop(mut o)\n }\n }"),
+    ("var os = [o, o]\n for i in 0..2 {\n os[i].bump()\n io.print(str(os[os[i].n].size()))\n }", "var os = [o, o]\n for i in 0..2 {\n bump(mut os[i])\n io.print(str(size(os[os[i].n])))\n }"),
+    ("while c.at() < 50 { c.next() }\n let n = c.jump(7)\n assert c.sum(n) > 0", "while shop.at(c) < 50 { shop.next(mut c) }\n let n = shop.jump(mut c, 7)\n assert shop.sum(c, n) > 0"),
+    ("w.turn()\n c.push(w.far())\n let _ = c.pop()\n c.store(fs)", "turn(mut w)\n shop.push(mut c, far(w))\n let _ = shop.pop(mut c)\n shop.store(mut c, fs)"),
+    ("var e = c\n c.both(mut e)\n io.print(str(d.reveal(e.hide())))", "var e = c\n shop.both(mut c, mut e)\n io.print(str(d.reveal(shop.hide(e))))"),
+    ("var m = [\"a\": [o]]\n var k = Own(n: 1, all: [])\n var v = m[str(k.n)] ?? []\n k.bump()\n v.push(o)\n m[str(k.n)] = v", "var m = [\"a\": [o]]\n var k = Own(n: 1, all: [])\n var v = m[str(k.n)] ?? []\n bump(mut k)\n v.push(o)\n m[str(k.n)] = v"),
+]:
+    seen = []
+    for body in (method, plain):
+        shop(body)
+        outs = [run(*c, "shop.sot") for c in (["emit"], ["emit", "--doubt"], ["prove"], ["audit"])]
+        assert outs[0][0] == 0, (body, outs[0][2])
+        seen.append([re.sub(r"(shop\.sot:\d+):\d+ *|  +", r"\1 ", o + e) for _, o, e in outs])
+    for x, y in zip(*seen):
+        assert x == y, (method, [l for l in zip(x.split("\n"), y.split("\n")) if l[0] != l[1]][:3])
+for line, why in [
+    ("fixed.bump()", "`fixed`"),
+    ("Own(n: 1, all: []).bump()", "`bump` changes its target, so it must be a `var` or part of one"),
+    ("io.print(str(c.jump(1) + 1))", "must stand alone"),
+    ("let n = c.jump(c.at())", "`jump` changes `c`, so its arguments cannot use it"),
+    ("c.both(mut c)", "its arguments cannot use it"),
+    ("c.both(o)", "`d` needs `mut` at the call"),
+    ("io.print(str(o.size(1)))", "`size` takes 0 argument(s), found 1"),
+    ("io.print(str(c.sum(0)))", "io.print"),
+    ("io.print(str(c.inner()))", "`inner` is private to `in/shop.sot`"),
+    ("io.print(str(o.nope()))", "`Own` has no method `nope`; it has bump, drop, size"),
+    ("io.print(str(w.nope()))", "`Way` has no method `nope`; it has far, turn"),
+    ("io.print(str(c.mine()))", "write `mine(...)`"),
+    ("io.print(str(o.gen().n))", "`Own` has no method `gen`"),
+    ("let s: secret Own = o\n  io.print(str(s.size()))", "expected `Own`, found `secret Own`"),
+    ("io.print(str(c.hide()))", "secret"),
+    ("o.size()", "is unused"),
+    ("c.pop()", "is unused"),
+    ("for x in o.all { o.all.push(x) }", "would miss what is pushed here"),
+]:
+    shop(line)
+    code, _, err = run("check", "shop.sot")
+    if "sum(0)" in line: code, _, err = run("run", "shop.sot"); assert code == 101 and "breaks a `requires` of `sum`" in err, err; continue
+    assert code == 1 and why in err and err.count(": error: ") == 1, (line, err)
+shop("io.print(str(c.f(1)))")    # a field that holds a function wins
+assert run("run", "shop.sot")[1] == "1\n"
+write("shop.sot", 'use "std/json" as json\nuse "std/regex" as regex\nfn main(io: Console) -> void! {\n  let j = json.parse("[1, {{\\"a\\": \\"b\\"}}]")?\n  io.print(j.str_at("1.a")? + j.text() + str(regex.compile("a+")?.find_all("aa a").len()))\n  return ok()\n}\n')
+assert run("run", "shop.sot")[1] == 'b[1,{"a":"b"}]2\n', run("run", "shop.sot")
+# A long chain is checked once for each call, not twice.
+write("shop.sot", SHOP + "fn same(o: Own) -> Own { return o }\nfn main(io: Console) { io.print(str(Own(n: 1, all: [])" + ".same()" * 60 + ".n)) }\n")
+assert run("run", "shop.sot", timeout=20)[1] == "1\n"
+
+
 # ---- a pipe cannot be read in pieces, and what goes through lines only reads
 os.mkfifo("pipe")
 write("lines.sot", 'use "std/lines" as lines\nfn main(io: Console, fs: Files) -> void! {\n  var f = lines.open("pipe")\n  let line = lines.next(fs, mut f)?\n  io.print(line ?? "none")\n  return ok()\n}\n')

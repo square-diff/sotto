@@ -1,0 +1,4 @@
+// error: this string is never closed
+fn main(io: Console) {
+  io.print(r#"a " b")
+}

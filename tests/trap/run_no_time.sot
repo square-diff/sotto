@@ -1,0 +1,2 @@
+// trap: a time limit must be above 0
+fn main(run: Run) { let _ = run.timeout(0) }

@@ -1,7 +1,7 @@
 # Sotto on one page
 
 Compiled, statically typed, memory safe. Looks like Rust or Swift, minus references, lifetimes,
-closures, methods on your own types and generic structs. If you know those languages, read "Rules that
+closures, classes and generic structs. If you know those languages, read "Rules that
 differ" first.
 
 ```
@@ -48,7 +48,7 @@ test "hash" { assert sha.hash("abc").starts_with("ba7816bf") }
 
 ## Rules that differ
 
-- **No global I/O.** `main` receives capabilities as parameters (any of `Console Files Net Env
+- **No global I/O.** `main` receives capabilities as parameters (any of `Console Files Net Run Env
   Clock Random Declassify`, each once). Pass them on to functions that need them. Ask only for those you use.
 - An `err(msg)` that leaves `main` prints just `msg` to stderr and exits with 1. For a prefix, move the work to `run` and use
   `match run(...) { ok => return ok()  err(m) => return err("error: {m}") }`.
@@ -56,6 +56,7 @@ test "hash" { assert sha.hash("abc").starts_with("ba7816bf") }
   or take `x: mut T` and call with `f(mut x)`.
 - Everything is a value. `var b = a` is a copy, made lazily, so it is cheap.
 - `io.print` takes one `str`: use `"{x}"` or `str(x)`. Any expression fits in the braces. Literal braces are `{{` and `}}`, also in short strings: `s.starts_with("{{")`.
+  In a raw string `r"\d{4}"` every character stands for itself: use it for patterns, and `r#"{"id": 1}"#` for text with quotes. Neither has `{x}` or line breaks.
   Build long text with `out += x`, `out = out + x` or `out = "{out}..."`; none copies `out`. Putting text in front does.
   `str(1.0)` is `1.0`; use `fixed(x, 2)` for a set number of decimals.
 - Struct literal: `Item(name: "x", ...)`, all fields named. Enum value: `Shape.Rect(1.0, 2.0)`. Pattern: `Rect(w, h)`.
@@ -81,6 +82,8 @@ test "hash" { assert sha.hash("abc").starts_with("ba7816bf") }
 - `for x in xs` goes over `xs` as it was, so pushing to `xs` inside is an error. A `var` that is changed but never read is an error too.
 - `private` before `fn`, `struct`, `enum`, `const` or a struct field hides it from other modules; the rest is public. Only its own module can make a
   struct with a private field, so give it a function like `fn open(owner: str) -> Account`.
+- Methods are functions: `it.add_tag("hot")` is `add_tag(mut it, "hot")`, without the `mut`, and `shape.area()` is `area(shape)`. It works for a struct or enum and the functions
+  of the module that defines it which take one first, so `use "lib/bank.sot" as bank` is enough for `account.deposit(5)`. There is nothing to declare. No classes, no inheritance.
 - Generic functions: `fn index_of<T>(xs: [T], x: T) -> int?`. The arguments tell what `T` is, so each such name must be in a parameter; there is no `f<int>(x)`.
   In the body a `T` can be stored, passed on and compared with `==`, nothing else: no `<`, no `str(x)`. `T` cannot be or hold a secret, a result, a function or a capability.
 - A function is a value by its name: `keep(orders, is_open)` with `fn keep<T>(xs: [T], wanted: fn(T) -> bool) -> [T]`. There are no lambdas or closures:
@@ -103,9 +106,10 @@ test "retries once, then saves" (net: Net, clock: Clock, fs: Files) {
 ```
 
 - `Net` never connects, but keeps its rules: `only`, refused URLs, redirects (each takes a reply). A request without a reply fails the test.
+- `Run` never starts anything: give `run.reply(ok(Exit(status: 0, output: "main\n", errors: "")))`, and look at `run.started()[0].args`.
 - `Files` is an empty directory, removed afterwards. `Clock` moves only by `sleep`, which does not wait. `Console` has no input;
   `io.printed()` is what was printed so far. `Env` is empty until `env.set("NAME", "value")` and `env.set_args(["a", "b"])`.
-- `reply`, `sent`, `printed`, `set` and `set_args` work only directly inside a `test`, not in a function it calls.
+- `reply`, `sent`, `started`, `printed`, `set` and `set_args` work only directly inside a `test`, not in a function it calls.
 
 ## Contracts
 
@@ -163,6 +167,7 @@ byte(n) -> str abs min max sqrt floor ceil sin cos ln exp pow(a, b) select panic
 | `Console` | `print(s) write(s) error(s) read_line() -> str? read_secret() -> secret str?` |
 | `Files` | `read(p) -> str!`, `read_at(p, from, count) -> str!` for a piece, `read_secret(p) -> secret str!`, `write(p, s)`, `append(p, s)`, `rename(from, to)` replacing `to` at once, `remove(p)`, `make_dir(p)`, `remove_dir(p)` if empty (all `void!`), `exists(p) is_file(p) is_dir(p) is_link(p) -> bool`, `size(p) -> int!`, `modified(p) -> int!` Unix ms, `list(p) -> [str]!`, `only(dir) -> Files!`, `readonly() -> Files` |
 | `Net` | `get(url) -> Response!`, `send(method, url, headers: [str: str], body: str) -> Response!`, `get_all(urls: [str]) -> [Response!]` and `send_all([Request]) -> [Response!]` for several at once, `only(host) -> Net!`, `none() -> Net` that reaches nothing, `timeout(ms) -> Net`, `with_header(name, value: secret str, d: Declassify) -> Net!` |
+| `Run` | `only(program) -> Run!`, `start(args: [str], input: str) -> Exit!`, `with_env(name, value) -> Run!`, `timeout(ms) -> Run`; macOS only |
 | `Env` | `args() -> [str]` (no program name), `get(name) -> str?`, `secret(name) -> secret str?`, `only(names: [str]) -> Env` with just those variables and no `args` |
 | `Clock` | `now() -> int` Unix ms, `ticks() -> int` ns, `sleep(ms)` |
 | `Random` | `int(lo, hi) -> int` both included, `bytes(n) -> secret str` |
@@ -177,6 +182,10 @@ byte(n) -> str abs min max sqrt floor ceil sin cos ln exp pow(a, b) select panic
 `std/time`, in UTC, with a time as `int` ms like `clock.now()`: `text(ms)` gives `2026-01-31T09:30:00Z`, `day_text(ms)` gives `2026-01-31`, `parse(s) -> int!` reads both,
 `day(2026, 1, 31) -> int!`, `date(ms) -> Date` with `year month day hour minute second ms weekday` (1 is Monday), `days_in(year, month)`,
 and `SECOND MINUTE HOUR DAY` for sums like `at + 7 * time.DAY`.
+
+`std/regex`: `compile(pattern) -> Regex!`, then `matches(re, s) -> bool` (anywhere; `^...$` for all of it), `find(re, s) -> Match?`, `find_all(re, s) -> [Match]`,
+`replace(re, s, "$2 $1") -> str`, `split(re, s) -> [str]`. A `Match` has `start end text groups`; `groups[1]` is the first group, a `str?`.
+Write patterns as raw strings: `regex.compile(r"^(\d{4})-(\d\d)$")?`. No lookaround and no `\1`. Compile once, outside the loop.
 
 `std/lines`: goes through a file of any size with little memory. `fs.read(p)?.split("\n")` is fine up to some hundred MB.
 
@@ -220,10 +229,13 @@ fn main(io: Console, env: Env, net: Net, d: Declassify) -> void! {
   URLs must be `https`, except to this machine or to a host named with `http://`.
 - Give other modules only what they need: `net.only(host)`, `net.none()`, `env.only(["LANG"])`, `fs.only(dir)`.
 - `with_header` puts a key on every request without showing it to the code that gets the `Net`. It needs a `Net` with one host.
+- To start a program, name it first: `let git = run.only("git")?`, then `let r = git.start(["status", "--short"], "")?` with
+  `r.status`, `r.output` and `r.errors`. Any status is `ok`, so check it. No shell reads the arguments. The program gets no environment
+  but `with_env`, needs `Files` in `main` to reach files and `Net` to connect, and only works on macOS.
 - `std/json`: `parse(s) -> Json!`, `text(j) -> str`, `quote(s) -> str` with quotes and escapes, `at(j, path) -> Json?`, and
   `str_at int_at float_at bool_at list_at(j, path) -> T!`. A path is like `items.0.name`; `""` is `j` itself.
   `enum Json { Null, Bool(bool), Int(int), Num(float), Str(str), Arr([Json]), Obj([str: Json]) }`, built like
-  `json.Json.Obj(["id": json.Json.Int(1), "tags": json.Json.Arr([json.Json.Str("a")])])`.
+  `json.Json.Obj(["id": json.Json.Int(1), "tags": json.Json.Arr([json.Json.Str("a")])])`. As methods: `j.str_at("items.0.name")?`, `j.text()`.
 
 ## Secrets
 
@@ -250,5 +262,5 @@ fn check(given: secret str, want: secret str, d: Declassify) -> bool {
 `sotto check f.sot` (all type errors at once, or one syntax error for each definition; also warns of unused functions and code that never runs), `sotto fmt f.sot` (indents it), `sotto run f.sot args`, `sotto test f.sot`,
 `sotto build f.sot -o out`, `sotto prove f.sot`, `sotto audit f.sot` (what each module is given, addresses in its text, and every use),
 `sotto diff old/main.sot new/main.sot` (changed access first, then changed definitions; no git needed),
-`sotto merge base.sot ours.sot theirs.sot -o out.sot` (two changes to a file, by definition; the reference shows how `git merge` can use it). Before the file: `--json`, `--allow Console,Files=dir,Net=host`.
+`sotto merge base.sot ours.sot theirs.sot -o out.sot` (two changes to a file, by definition; the reference shows how `git merge` can use it). Before the file: `--json`, `--allow Console,Files=dir,Net=host,Run=git`.
 With `Files=dir`, paths in the program start from `dir`: `fs.read("a.txt")` reads `dir/a.txt`.

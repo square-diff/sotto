@@ -145,6 +145,12 @@ impl<'a> Lexer<'a> {
                     self.bump();
                 }
                 let w = std::str::from_utf8(&self.s[start..self.i]).unwrap();
+                let marks = self.s[self.i..].iter().take_while(|c| **c == b'#').count();
+                if w == "r" && self.peek(marks) == b'"' {
+                    let t = self.raw_string(pos, marks)?;
+                    out.push((t, pos));
+                    continue;
+                }
                 out.push((KEYWORDS.iter().find(|k| **k == w).map_or_else(|| T::Id(w.to_string()), |k| T::P(k)), pos));
                 continue;
             }
@@ -250,8 +256,28 @@ impl<'a> Lexer<'a> {
                     _ => return fail(pos, "\\x needs two hex digits"),
                 }
             }
-            _ => return fail(pos, "unknown escape; use \\n \\t \\r \\0 \\\\ \\\" \\' or \\xHH"),
+            _ => return fail(pos, "unknown escape; use \\n \\t \\r \\0 \\\\ \\\" \\' or \\xHH, or a raw string, r\"...\", where `\\` stands for itself"),
         })
+    }
+
+    /// `r"..."` or, with quotes inside, `r#"..."#` and so on. Every character stands for itself.
+    fn raw_string(&mut self, pos: Pos, marks: usize) -> R<T> {
+        for _ in 0..marks + 1 {
+            self.bump();
+        }
+        let end = [&b"\""[..], &vec![b'#'; marks]].concat();
+        let start = self.i;
+        while !self.s[self.i.min(self.s.len())..].starts_with(&end) {
+            if self.i >= self.s.len() || self.peek(0) == b'\n' {
+                return fail(pos, NOT_CLOSED);
+            }
+            self.bump();
+        }
+        let text = self.s[start..self.i].to_vec();
+        for _ in 0..end.len() {
+            self.bump();
+        }
+        Ok(T::Str(vec![Part::Text(text)]))
     }
 
     fn string(&mut self, pos: Pos, escaped: bool) -> R<T> {

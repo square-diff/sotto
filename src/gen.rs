@@ -14,12 +14,13 @@ pub enum Cap {
     Console,
     Files,
     Net,
+    Run,
     Env,
     Clock,
     Random,
     Declassify,
 }
-pub const CAPS: [Cap; 7] = [Cap::Console, Cap::Files, Cap::Net, Cap::Env, Cap::Clock, Cap::Random, Cap::Declassify];
+pub const CAPS: [Cap; 8] = [Cap::Console, Cap::Files, Cap::Net, Cap::Run, Cap::Env, Cap::Clock, Cap::Random, Cap::Declassify];
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Ty {
@@ -105,6 +106,14 @@ struct FnDef {
 struct Generic<'a> {
     types: Vec<(String, Ty)>,
     body: &'a Block,
+}
+
+/// What a function gets before the arguments in the parentheses.
+enum First<'e> {
+    None,
+    Value(Op, &'e E),
+    /// For a `mut` parameter.
+    Place(&'e E),
 }
 
 #[derive(Clone)]
@@ -253,6 +262,9 @@ pub struct Gen<'a> {
     queue: Vec<(usize, Vec<Ty>)>,
     /// Types of arguments in the function being generated. Without it, nested generic calls take exponential time.
     arg_types: HashMap<(*const E, u32, u32), Option<Ty>>,
+    /// Names of functions that change a struct or enum when called as its method. A name can also mean another method:
+    /// this is for the passes that run before types are known, which must not miss a change.
+    changers: HashSet<String>,
     /// Module and name of what other modules cannot use.
     private: HashSet<(usize, String)>,
     types: Vec<Ty>,
@@ -324,7 +336,7 @@ const BUILTINS: &[&str] = &[
     "cos", "ln", "exp", "pow", "fixed", "select", "panic", "some", "none", "ok", "err",
 ];
 const TYPE_NAMES: &[&str] =
-    &["int", "float", "bool", "str", "void", "Console", "Files", "Net", "Env", "Clock", "Random", "Declassify"];
+    &["int", "float", "bool", "str", "void", "Console", "Files", "Net", "Run", "Env", "Clock", "Random", "Declassify"];
 /// How the name of an environment variable ends that `env.get` refuses, because it holds a secret.
 /// What a word in the name of a secret ends in. A leading `_` keeps out names like `BYPASS`, `PWD` and `COMPAT`.
 const SECRET_ENDINGS: &[&str] = &[
@@ -345,6 +357,10 @@ fn names_secret(name: &str) -> bool {
 }
 /// The module behind `Net`, which main.rs adds to programs that use it.
 pub const HTTP: &str = "std/http";
+/// The same for `Run`.
+pub const RUN: &str = "std/run";
+/// Structs that every module knows, and the module that they are in.
+pub const EVERYWHERE: [(&str, &str); 4] = [("Response", HTTP), ("Request", HTTP), ("Exit", RUN), ("Start", RUN)];
 
 /// Lengths are public, so a secret array is an array of secrets, and there is no `Secret(Arr(_))`.
 fn sec(t: Ty) -> Ty {
@@ -460,6 +476,8 @@ pub struct Limits {
     pub files: Option<String>,
     /// Hosts for `Net`; none means any.
     pub hosts: Vec<String>,
+    /// Programs for `Run`; none means any.
+    pub programs: Vec<String>,
 }
 
 pub fn generate(mods: &[Module], testing: bool, doubt: bool, quick: bool, limits: &Limits) -> Result<Output, Vec<Error>> {
@@ -477,6 +495,7 @@ pub fn generate(mods: &[Module], testing: bool, doubt: bool, quick: bool, limits
         versions: HashMap::new(),
         queue: vec![],
         arg_types: HashMap::new(),
+        changers: HashSet::new(),
         private: HashSet::new(),
         types: vec![],
         seen: HashSet::new(),
@@ -630,6 +649,9 @@ impl<'a> Gen<'a> {
                             }
                             out.push((p.name.clone(), p.is_mut, t));
                         }
+                        if matches!(out.first(), Some((_, true, t)) if matches!(bare(t), Struct(_) | Enum(_))) {
+                            self.changers.insert(name.clone());
+                        }
                         self.fns[fi].params = out;
                         self.fns[fi].ret = match ret {
                             None => Void,
@@ -746,6 +768,8 @@ impl<'a> Gen<'a> {
 
         // Entry point.
         let mut caps = vec![];
+        let programs: String = limits.programs.iter().map(|p| c_string(p.as_bytes()) + ", ").collect();
+        let programs = if programs.is_empty() { "0, 0".into() } else { format!("{}, (const char *[]){{ {} }}", limits.programs.len(), programs) };
         let mut start = String::new();
         if testing {
             for (i, (_, _, f)) in tests.iter().enumerate() {
@@ -766,6 +790,11 @@ impl<'a> Gen<'a> {
                             made += "Net *net = net_any(); ";
                             done += " rel_N(net);";
                             "net"
+                        }
+                        Cap::Run => {
+                            made += "Run *run = run_in(0, 0, 0); ";
+                            done += " rel_P(run);";
+                            "run"
                         }
                         Cap::Env => {
                             made += "Env *env = env_new(0); ";
@@ -791,6 +820,7 @@ impl<'a> Gen<'a> {
                         args.push(match c {
                             Cap::Files => "files".into(),
                             Cap::Net => "net".into(),
+                            Cap::Run => "run".into(),
                             Cap::Env => "env".into(),
                             _ => "0".to_string(),
                         });
@@ -805,6 +835,15 @@ impl<'a> Gen<'a> {
                 let hosts: Vec<_> = limits.hosts.iter().map(|h| c_string(h.as_bytes())).collect();
                 let net = if hosts.is_empty() { "net_any()".into() } else { format!("net_in({}, (const char *[]){{ {} }})", hosts.len(), hosts.join(", ")) };
                 writeln!(start, "  Net *net = {};", net).unwrap();
+            }
+            if caps.contains(&Cap::Run) {
+                // They start where relative paths mean the same as for `Files`. Without it they cannot read the current directory.
+                let dir = match &limits.files {
+                    _ if !caps.contains(&Cap::Files) => c_string(b"/"),
+                    Some(d) => c_string(d.as_bytes()),
+                    None => "0".into(),
+                };
+                writeln!(start, "  Run *run = run_in({}, {});", programs, dir).unwrap();
             }
             if caps.contains(&Cap::Env) {
                 start += "  Env *env = env_new(0);\n";
@@ -823,6 +862,9 @@ impl<'a> Gen<'a> {
             }
             if caps.contains(&Cap::Net) {
                 start += "  rel_N(net);\n";
+            }
+            if caps.contains(&Cap::Run) {
+                start += "  rel_P(run);\n";
             }
             if caps.contains(&Cap::Env) {
                 start += "  rel_V(env);\n";
@@ -856,6 +898,9 @@ impl<'a> Gen<'a> {
         if self.seen.contains(&Ty::Cap(Cap::Net)) {
             c += include_str!("net.c");
         }
+        if self.seen.contains(&Ty::Cap(Cap::Run)) {
+            c += include_str!("run.c");
+        }
         c += &self.string_defs;
         c += &self.type_defs();
         c += &protos;
@@ -872,12 +917,16 @@ impl<'a> Gen<'a> {
             profile += "(allow network-outbound (remote tcp) (literal \"/private/var/run/mDNSResponder\"))(allow system-socket)(allow mach-lookup (global-name \"com.apple.TrustEvaluationAgent\"))\
                 (allow file-read-metadata (literal \"/var\") (literal \"/etc\"))(allow file-read* (literal \"/private/etc/ssl/cert.pem\"))";
         }
+        let mut profile = c_string(profile.as_bytes());
+        if caps.contains(&Cap::Run) && !testing {
+            profile = format!("run_profile({}, {})", profile, programs);
+        }
         let load = if caps.contains(&Cap::Net) { "  net_start();\n" } else { "" };
         let which = if testing { "  int which = argc > 1 ? atoi(argv[1]) : -1;\n  testing = 1;\n" } else { "" };
         write!(
             c,
             "int main(int argc, char **argv) {{\n  int code = 0;\n{}  rt_start(argc, argv, {}, {});\n{}{}  rt_flush();\n  return code;\n}}\n",
-            load, c_string(profile.as_bytes()), self.has_secrets as u8, which, start
+            load, profile, self.has_secrets as u8, which, start
         )
         .unwrap();
         self.uses.sort_by_key(|u| (u.pos.file, u.pos.line, u.pos.col));
@@ -966,7 +1015,7 @@ impl<'a> Gen<'a> {
             }
             let (name, _, t) = &to.params[p.param];
             let caps = self.caps_in(t);
-            let limited = caps.iter().any(|c| matches!(c, Cap::Files | Cap::Net | Cap::Env));
+            let limited = caps.iter().any(|c| matches!(c, Cap::Files | Cap::Net | Cap::Run | Cap::Env));
             let mut all: Vec<_> = if limited { limits(p, &ways).into_iter().collect() } else { vec![] };
             if limited && all.is_empty() {
                 all.push("not reached from `main`".into());
@@ -1111,8 +1160,8 @@ impl<'a> Gen<'a> {
                         "Map" | "HashMap" | "Dict" | "dict" | "map" => "; a map is written `[K: V]`".to_string(),
                         _ => closest(n, self.names[self.module].keys().map(|s| &s[..]).chain(TYPE_NAMES.iter().copied())),
                     };
-                    let http = if matches!(&n[..], "Response" | "Request") && !self.names[self.module].contains_key(n) { self.http() } else { None };
-                    return self.named(http.unwrap_or(self.module), n, *pos, hint);
+                    let known = if self.names[self.module].contains_key(n) { None } else { self.everywhere(n) };
+                    return self.named(known.unwrap_or(self.module), n, *pos, hint);
                 }
             },
             TyEx::Name(Some(a), n, pos) => match self.mods[self.module].uses.get(a) {
@@ -1151,8 +1200,11 @@ impl<'a> Gen<'a> {
         })
     }
 
-    fn http(&self) -> Option<usize> {
-        self.mods.iter().position(|m| m.builtin && m.file == HTTP)
+    fn builtin_module(&self, file: &str) -> Option<usize> {
+        self.mods.iter().position(|m| m.builtin && m.file == file)
+    }
+    fn everywhere(&self, n: &str) -> Option<usize> {
+        EVERYWHERE.iter().find(|e| e.0 == n).and_then(|e| self.builtin_module(e.1))
     }
 
     /// Reports a name of another module that is private there.
@@ -1220,6 +1272,7 @@ impl<'a> Gen<'a> {
             Enum(i) => format!("E{}_", i),
             Ty::Cap(Cap::Files) => "F".into(),
             Ty::Cap(Cap::Net) => "N".into(),
+            Ty::Cap(Cap::Run) => "P".into(),
             Ty::Cap(Cap::Env) => "V".into(),
             Ty::Cap(c) => format!("c{}", *c as u8),
             // Other types leave out what is secret, as C does not see it. Here it tells two types apart.
@@ -1246,6 +1299,7 @@ impl<'a> Gen<'a> {
             Opt(_) | Res(_) | Struct(_) => format!("struct {}", self.id(t)),
             Ty::Cap(Cap::Files) => "Files *".into(),
             Ty::Cap(Cap::Net) => "Net *".into(),
+            Ty::Cap(Cap::Run) => "Run *".into(),
             Ty::Cap(Cap::Env) => "Env *".into(),
             Ty::Cap(_) => "char".into(),
             Func(..) => self.id(t),
@@ -1323,7 +1377,7 @@ impl<'a> Gen<'a> {
 
     fn counted(&self, t: &Ty) -> bool {
         match t {
-            Str | Arr(_) | Map(..) | Res(_) | Ty::Cap(Cap::Files | Cap::Net | Cap::Env) => true,
+            Str | Arr(_) | Map(..) | Res(_) | Ty::Cap(Cap::Files | Cap::Net | Cap::Run | Cap::Env) => true,
             Enum(i) => !self.simple_enum(*i),
             Secret(t) | Opt(t) => self.counted(t),
             Struct(i) => self.facts[*i].map_or(false, |f| f.counted),
@@ -2097,7 +2151,7 @@ impl<'a> Gen<'a> {
         let mut seen = HashSet::new();
         for n in all {
             walk(n, &mut |n| {
-                changed.extend(changes(n));
+                changed.extend(changes(n, &self.changers));
                 if let Node::E(E { k: Ex::Var(v), .. }) = n {
                     seen.insert(v.clone());
                 }
@@ -2346,7 +2400,7 @@ impl<'a> Gen<'a> {
                 }
                 Node::E(E { k: Ex::Call(f, _), pos }) => {
                     if let Ex::Field(b, m) = &f.k {
-                        if let (Some(n), "push" | "insert" | "reverse" | "sort" | "sort_by") = (root(b), &m[..]) {
+                        if let (Some(n), "push" | "insert" | "reverse" | "sort" | "sort_by", false) = (root(b), &m[..], self.changers.contains(m)) {
                             writes.insert(n, *pos);
                             // Every place is walked as an expression too, which counts one read.
                             *reads.entry(n).or_insert(0) -= 1;
@@ -2410,7 +2464,7 @@ impl<'a> Gen<'a> {
             }
             dead |= ended;
             ended |= self.statement(s);
-            if let Some((at, m, k)) = stored_back(b, i) {
+            if let Some((at, m, k)) = stored_back(b, i, &self.changers) {
                 if let Some(slot) = self.lend(s, m, k) {
                     slots.insert(at, slot);
                 }
@@ -2557,7 +2611,7 @@ impl<'a> Gen<'a> {
                 let op = self.mutating(e, None)?;
                 // `xs.pop()` and `m.remove(k)` are worth doing for their effect alone.
                 let effect = matches!(&e.k, Ex::Call(f, _) if matches!(&f.k, Ex::Field(b, n)
-                    if n == "pop" || n == "remove" && matches!(self.peek_type(b), Some(Map(..)))));
+                    if matches!((&n[..], self.peek_type(b)), ("pop", Some(Arr(_))) | ("remove", Some(Map(..))))));
                 if op.ty != Void && !effect {
                     let t = self.show(&op.ty);
                     let hint = if matches!(op.ty, Res(_)) { "add `?` to pass the error on, handle it with `match`, or " } else { "" };
@@ -4036,8 +4090,8 @@ impl<'a> Gen<'a> {
                     self.no_names(args)?;
                     return self.builtin(n, args, want, pos);
                 }
-                let http = if matches!(&n[..], "Response" | "Request") { self.http() } else { None };
-                match self.names[self.module].get(n).or_else(|| http.and_then(|m| self.names[m].get(n))) {
+                let known = self.everywhere(n);
+                match self.names[self.module].get(n).or_else(|| known.and_then(|m| self.names[m].get(n))) {
                     Some(s) => s.clone(),
                     None => return fail(pos, format!("unknown function `{}`{}", n, self.suggest(n))),
                 }
@@ -4051,10 +4105,9 @@ impl<'a> Gen<'a> {
                         return fail(pos, format!("module `{}` has no function `{}`{}", self.mods[m].file, n, hint));
                     }
                 },
-                // A field that holds a function. Structs have no methods.
+                // A field that holds a function.
                 None if matches!(self.peek_type(f).map(|t| bare(&t).clone()), Some(Func(..))) => return self.call_value(f, n, args, pos),
                 None => {
-                    self.no_names(args)?;
                     self.mut_ok = mut_ok;
                     return self.method(b, n, args, f.pos);
                 }
@@ -4063,8 +4116,8 @@ impl<'a> Gen<'a> {
         };
         match sym {
             Sym::Fn(i) => {
-                let i = self.version(i, args, pos)?;
-                self.invoke(i, None, args, mut_ok, pos)
+                let i = self.version(i, 0, args, pos)?;
+                self.invoke(i, First::None, args, mut_ok, pos)
             }
             Sym::Struct(i) => {
                 let (name, fields) = (self.structs[i].name.clone(), self.structs[i].fields.clone());
@@ -4152,17 +4205,17 @@ impl<'a> Gen<'a> {
         let v = Some(self.p.term("call", key, Self::range(&ret)));
         Ok(Op { v, ..self.made(ret, &c) })
     }
-    /// The version of a function for the types of these arguments.
-    fn version(&mut self, i: usize, args: &[Arg], pos: Pos) -> R<usize> {
+    /// The version of a function for the types of these arguments. The `skip` parameters before them hold no type parameter.
+    fn version(&mut self, i: usize, skip: usize, args: &[Arg], pos: Pos) -> R<usize> {
         let types = match self.generics.get(&i) {
             Some(g) => g.types.clone(),
             None => return Ok(i),
         };
         let d = self.fns[i].clone();
-        self.arity(&d.name, args, d.params.len(), pos)?;
+        self.arity(&d.name, args, d.params.len() - skip, pos)?;
         let mut found = HashMap::new();
         let mut unclear = None;
-        for (a, p) in args.iter().zip(&d.params) {
+        for (a, p) in args.iter().zip(&d.params[skip..]) {
             if types.iter().any(|t| holds(&p.2, &t.1) && !found.contains_key(&t.1)) {
                 match self.type_of(&a.e) {
                     Some(t) => self.fit(&p.2, &t, &mut found),
@@ -4260,17 +4313,45 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// Calls a function. `first` is the receiver, when a method stands for the function.
-    fn invoke(&mut self, i: usize, first: Option<Op>, args: &[Arg], mut_ok: bool, pos: Pos) -> R<Op> {
+    /// The function that `x.n(...)` calls when `x` is a struct or an enum: the one named `n` in the module that defines
+    /// the type, if it takes such a value first.
+    fn own_method(&self, t: &Ty, n: &str) -> Option<(usize, usize)> {
+        let module = match bare(t) {
+            Struct(i) if !self.opaque.contains(i) => self.structs[*i].module,
+            Enum(i) if *i != self.error_kind => self.enums[*i].module,
+            _ => return None,
+        };
+        match self.names[module].get(n) {
+            Some(Sym::Fn(i)) if matches!(self.fns[*i].params.first(), Some(p) if bare(&p.2) == bare(t)) => Some((*i, module)),
+            _ => None,
+        }
+    }
+    fn no_method(&self, t: &Ty, n: &str) -> String {
+        if let Some(Sym::Fn(i)) = self.names[self.module].get(n) {
+            if matches!(self.fns[*i].params.first(), Some(p) if bare(&p.2) == bare(t)) {
+                return format!("; only functions of the module that defines the type are its methods, so write `{}({}...)`", n, if self.fns[*i].params[0].1 { "mut " } else { "" });
+            }
+        }
+        let module = match bare(t) {
+            Struct(i) => self.structs[*i].module,
+            Enum(i) => self.enums[*i].module,
+            _ => return String::new(),
+        };
+        let mut all: Vec<&str> = self.names[module].keys().map(|n| &n[..]).filter(|n| self.own_method(t, n).is_some() && self.visible(module, n, Pos::default()).is_ok()).collect();
+        all.sort();
+        if all.is_empty() { String::new() } else { format!("; it has {}", all.join(", ")) }
+    }
+
+    /// Calls a function. `first` is what stands before the dot, when it is called as a method.
+    fn invoke(&mut self, i: usize, first: First, args: &[Arg], mut_ok: bool, pos: Pos) -> R<Op> {
         let d = &self.fns[i];
         let of = d.of;
         self.calls.insert((self.current, of));
         let (name, params, ret) = (d.name.clone(), d.params.clone(), d.ret.clone());
-        if !self.in_test && self.mods[d.module].builtin && matches!(&name[..], "reply" | "sent") {
+        if !self.in_test && self.mods[d.module].builtin && matches!(&name[..], "reply" | "sent" | "started") {
             return fail(pos, format!("`{}` only works directly inside a `test`", name));
         }
-        let received = first.is_some();
-        let skip = first.is_some() as usize;
+        let skip = !matches!(first, First::None) as usize;
         self.arity(&name, args, params.len() - skip, pos)?;
         if self.contract > 0 {
             if !d.requires.is_empty() {
@@ -4282,11 +4363,29 @@ impl<'a> Gen<'a> {
         }
         let mut cs = vec![String::new(); params.len()];
         let mut vs = vec![Lin::default(); params.len()];
-        if let Some(op) = first {
-            vs[0] = self.val(&op);
-            cs[0] = op.c;
-        }
         let mut places = vec![];
+        let mut before = None;
+        match first {
+            First::None => {}
+            First::Value(op, e) => {
+                let op = self.coerce(op, &params[0].2, e.pos)?;
+                vs[0] = self.val(&op);
+                cs[0] = op.c;
+                before = Some(e);
+            }
+            First::Place(e) => {
+                if !mut_ok {
+                    return self.misplaced(pos);
+                }
+                let root = root(e).unwrap_or("");
+                if args.iter().any(|a| mentions(&a.e, root)) {
+                    return fail(pos, format!("`{}` changes `{}`, so its arguments cannot use it; put what they need in a `let` first", name, root));
+                }
+                let mut indexes = vec![];
+                self.place_indexes(e, &mut indexes)?;
+                places.push((0, e, &params[0].2, indexes));
+            }
+        }
         for (n, (a, (pname, is_mut, t))) in (skip..).zip(args.iter().zip(&params[skip..])) {
             if a.name.is_some() {
                 return fail(a.e.pos, "only struct fields are named; pass arguments in order");
@@ -4303,29 +4402,29 @@ impl<'a> Gen<'a> {
                     Some(r) => r,
                     None => return fail(a.e.pos, "only a variable, or a field or element of one, can be passed as `mut`"),
                 };
-                if (skip..).zip(args).any(|(m, b)| m != n && mentions(&b.e, root)) {
+                if (skip..).zip(args).any(|(m, b)| m != n && mentions(&b.e, root)) || before.map_or(false, |e| mentions(e, root)) {
                     return fail(a.e.pos, format!("`{}` is passed as `mut`, so no other argument may use it", root));
                 }
                 let mut indexes = vec![];
                 self.place_indexes(&a.e, &mut indexes)?;
-                places.push((n, a, t, indexes));
+                places.push((n, &a.e, t, indexes));
             } else {
                 let op = self.expect(&a.e, t)?;
                 vs[n] = self.val(&op);
                 cs[n] = op.c;
             }
         }
-        for (n, a, t, indexes) in &places {
+        for (n, e, t, indexes) in &places {
             let (n, t) = (*n, *t);
-            let (c, pt) = self.place_at(&a.e, &indexes)?;
+            let (c, pt) = self.place_at(e, &indexes)?;
             if pt != *t {
-                return fail(a.e.pos, format!("expected exactly `{}` for a `mut` parameter, found `{}`", self.show(t), self.show(&pt)));
+                return fail(e.pos, format!("expected exactly `{}` for a `mut` parameter, found `{}`", self.show(t), self.show(&pt)));
             }
             let ct = self.ctype(t);
             let p = self.fresh();
             self.put(format!("{} *{} = &{};", ct, p, c));
             cs[n] = p;
-            vs[n] = self.held_at(&a.e, indexes).unwrap_or_default();
+            vs[n] = self.held_at(e, indexes).unwrap_or_default();
         }
         let mut vars = vec![];
         for (n, (name, is_mut, ty)) in params.iter().enumerate().filter(|p| p.1 .0 != "_") {
@@ -4335,9 +4434,10 @@ impl<'a> Gen<'a> {
         for e in self.fns[i].requires.clone() {
             self.beside(i, vars.clone(), |g| g.clause(&e, pos, &format!("this call breaks a `requires` of `{}`", name)))?;
         }
-        if !self.in_test && !received {
+        if !self.in_test {
             for (n, (_, _, t)) in params.iter().enumerate() {
-                if !self.has_cap(t) {
+                // `net.get` is listed as a use, not as something given to std/http.
+                if !self.has_cap(t) || n < skip && matches!(t, Ty::Cap(_)) {
                     continue;
                 }
                 let via = if self.one_cap(t) { self.via(&cs[n]) } else { None };
@@ -4355,8 +4455,8 @@ impl<'a> Gen<'a> {
         } else {
             self.p.fresh(Self::range(&ret))
         };
-        for (n, a, t, indexes) in &places {
-            let new = self.forget(&a.e, indexes, t);
+        for (n, e, t, indexes) in &places {
+            let new = self.forget(e, indexes, t);
             let (name, _, _) = &params[*n];
             if let Some(l) = vars.iter().position(|l| l.name == *name) {
                 let old = Local { name: format!("old {}", name), ..vars[l].clone() };
@@ -4577,6 +4677,13 @@ impl<'a> Gen<'a> {
 
     fn method(&mut self, b: &E, n: &str, args: &[Arg], pos: Pos) -> R<Op> {
         let mut_ok = std::mem::take(&mut self.mut_ok);
+        if let Some((i, module)) = self.peek_type(b).and_then(|t| self.own_method(&t, n)) {
+            if self.fns[i].params[0].1 {
+                self.visible(module, n, pos)?;
+                let i = self.version(i, 1, args, pos)?;
+                return self.invoke(i, First::Place(b), args, mut_ok, pos);
+            }
+        }
         // Methods that change their receiver.
         if matches!(n, "push" | "pop" | "insert" | "reverse" | "sort" | "sort_by" | "remove") {
             let t = self.peek_type(b);
@@ -4588,6 +4695,15 @@ impl<'a> Gen<'a> {
             }
         }
         let recv = self.expr(b, None)?;
+        if let Some((i, module)) = self.own_method(&recv.ty, n) {
+            self.visible(module, n, pos)?;
+            if self.fns[i].params[0].1 {
+                return fail(pos, format!("`{}` changes its target, so it must be a `var` or part of one", n));
+            }
+            let i = self.version(i, 1, args, pos)?;
+            return self.invoke(i, First::Value(recv, b), args, mut_ok, pos);
+        }
+        self.no_names(args)?;
         let r = recv.c.clone();
         let plain = |c: String, ty: Ty| Ok(Op { c, ty, owned: false, stable: true, v: None });
         let strs = Arr(Box::new(Str));
@@ -4601,9 +4717,9 @@ impl<'a> Gen<'a> {
             Bad => return fail(pos, ""),
             _ => "",
         };
-        // `raw` is for std/http alone.
-        let raw = n.starts_with("raw") && recv.ty == Ty::Cap(Cap::Net) && self.mods[self.module].builtin;
-        let for_tests = matches!((&recv.ty, n), (Ty::Cap(Cap::Net), "reply" | "sent") | (Ty::Cap(Cap::Console), "printed") | (Ty::Cap(Cap::Env), "set" | "set_args"));
+        // `raw` is for std/http and std/run alone.
+        let raw = n.starts_with("raw") && matches!(recv.ty, Ty::Cap(Cap::Net | Cap::Run)) && self.mods[self.module].builtin;
+        let for_tests = matches!((&recv.ty, n), (Ty::Cap(Cap::Net), "reply" | "sent") | (Ty::Cap(Cap::Run), "reply" | "started") | (Ty::Cap(Cap::Console), "printed") | (Ty::Cap(Cap::Env), "set" | "set_args"));
         if for_tests && !self.in_test {
             return fail(pos, format!("`{}` only works directly inside a `test`", n));
         }
@@ -4615,6 +4731,7 @@ impl<'a> Gen<'a> {
                 "contains" | "contains_key" if matches!(recv.ty, Map(..)) => "; use `has(k)`".to_string(),
                 "println" => "; `print` already adds a newline".to_string(),
                 "unwrap" | "expect" => "; use `x ?? panic(\"why\")`".to_string(),
+                _ if matches!(bare(&recv.ty), Struct(_) | Enum(_)) => self.no_method(&recv.ty, n),
                 _ if is_secret(&recv.ty) => "; reveal the secret with `Declassify` first".to_string(),
                 _ if list.is_empty() => String::new(),
                 _ => format!("; it has {}", list.replace(' ', ", ")),
@@ -4622,18 +4739,23 @@ impl<'a> Gen<'a> {
             return fail(pos, format!("`{}` has no method `{}`{}", self.show(&recv.ty), n, hint));
         }
         if let Ty::Cap(c) = recv.ty {
-            if c == Cap::Net && matches!(n, "get" | "send" | "get_all" | "send_all" | "reply" | "sent") {
-                // Written in Sotto, in std/http.
+            let module = match (c, n) {
+                (Cap::Net, "get" | "send" | "get_all" | "send_all" | "reply" | "sent") => Some(HTTP),
+                (Cap::Run, "start" | "reply" | "started") => Some(RUN),
+                _ => None,
+            };
+            if let Some(module) = module {
+                // Written in Sotto.
                 if self.contract > 0 {
                     return fail(pos, "a contract cannot use a capability");
                 }
                 self.no_names(args)?;
                 if !self.in_test {
-                    self.uses.push(Use { pos, call: format!("Net.{}", n), value: None });
+                    self.uses.push(Use { pos, call: format!("{:?}.{}", c, n), value: None });
                 }
-                return match self.http().and_then(|m| self.names[m].get(n).cloned()) {
-                    Some(Sym::Fn(i)) => self.invoke(i, Some(recv), args, false, pos),
-                    _ => unreachable!("std/http is added to every program with `Net`"),
+                return match self.builtin_module(module).and_then(|m| self.names[m].get(n).cloned()) {
+                    Some(Sym::Fn(i)) => self.invoke(i, First::Value(recv, b), args, false, pos),
+                    _ => unreachable!("{} is added to every program with `{:?}`", module, c),
                 };
             }
             return self.capability(c, r, n, args, pos);
@@ -4865,6 +4987,8 @@ impl<'a> Gen<'a> {
             "int" => vec![Int, Int],
             "with_header" => vec![Str, sec(Str), Ty::Cap(Cap::Declassify)],
             "raw" => vec![Str, Str, Arr(Box::new(Str)), Str, Bool],
+            "with_env" => vec![Str, Str],
+            "raw_start" => vec![Arr(Box::new(Str)), Str],
             "raw_all" => vec![Arr(Box::new(Str)), Bool],
             "raw_reply" => vec![Arr(Box::new(Str))],
             "bytes" | "sleep" | "timeout" => vec![Int],
@@ -4873,7 +4997,7 @@ impl<'a> Gen<'a> {
             _ => vec![],
         };
         let a = self.args(n, args, &types, pos)?;
-        if matches!(n, "only" | "readonly" | "with_header" | "none") {
+        if matches!(n, "only" | "readonly" | "with_header" | "with_env" | "none") {
             let value = if cap == Cap::Env { Some(self.quoted_list(&args[0].e)) } else { a.first().map(|c| self.quoted(c)) };
             let mut via = self.via(&r).unwrap_or(Via { param: None, steps: vec![] });
             via.steps.push(value.iter().fold(n.to_string(), |n, v| n + " " + v));
@@ -4918,9 +5042,17 @@ impl<'a> Gen<'a> {
             (Cap::Files, "list") => return self.out_res("fs_list", strs, &all),
             (Cap::Net, "raw_reply") => self.put(format!("net_reply({}, {});", r, a[0])),
             (Cap::Net, "raw_sent") => return Ok(self.made(strs, &format!("net_sent({})", r))),
-            (Cap::Net, "timeout") => {
+            (Cap::Run, "raw_reply") => self.put(format!("run_reply({}, {});", r, a[0])),
+            (Cap::Run, "raw_started") => return Ok(self.made(strs, &format!("run_started({})", r))),
+            (Cap::Run, "raw_start") => {
+                self.put("here = me.up;");
+                let op = self.out_res("run_start", strs, &all)?;
+                self.put("here = 0;");
+                return Ok(op);
+            }
+            (Cap::Net | Cap::Run, "timeout") => {
                 self.trap_if(&format!("{} <= 0", a[0]), pos, "a time limit must be above 0");
-                let op = self.made(Ty::Cap(cap), &format!("net_timeout({}, {})", r, a[0]));
+                let op = self.made(Ty::Cap(cap), &format!("{}_timeout({}, {})", if cap == Cap::Net { "net" } else { "run" }, r, a[0]));
                 self.same_via(&r, &op.c);
                 return Ok(op);
             }
@@ -4985,6 +5117,7 @@ impl<'a> Gen<'a> {
             (Cap::Files, "only") => self.out_res("fs_only", t, &all),
             (Cap::Files, _) => Ok(self.made(t, &format!("fs_readonly({})", r))),
             (Cap::Env, _) => Ok(self.made(t, &format!("env_only({}, {})", r, a[0]))),
+            (Cap::Run, _) => self.out_res(&format!("run_{}", n), t, &all),
             (_, "none") => Ok(self.made(t, &format!("net_none({})", r))),
             (_, "only") => self.out_res("net_only", t, &all),
             _ => self.out_res("net_with_header", t, &all),
@@ -4997,6 +5130,7 @@ pub fn cap_methods(c: Cap) -> &'static str {
         Cap::Console => "print write error read_line read_secret",
         Cap::Files => "read read_at read_secret write append rename remove make_dir remove_dir exists is_file is_dir is_link size modified list only readonly",
         Cap::Net => "get send get_all send_all only none timeout with_header",
+        Cap::Run => "start only timeout with_env",
         Cap::Env => "args get secret only",
         Cap::Clock => "now ticks sleep",
         Cap::Random => "int bytes",
@@ -5080,7 +5214,7 @@ fn same_key(a: &E, b: &E) -> bool {
 
 /// For `var v = m[k] ?? ...` at `i`: the later `m[k] = v` in the same block, with `m` and `k`, if every path
 /// gets there and nothing on the way reads `m`, changes `k` or gives either name a new meaning.
-fn stored_back(b: &Block, i: usize) -> Option<(usize, &E, &E)> {
+fn stored_back<'e>(b: &'e Block, i: usize, changers: &HashSet<String>) -> Option<(usize, &'e E, &'e E)> {
     let (v, m, k) = match &b[i].k {
         Sk::Let { mutable: true, name, e: E { k: Ex::Else(a, _), .. }, .. } => match &a.k {
             Ex::Index(m, k) => (name, m, k),
@@ -5108,7 +5242,7 @@ fn stored_back(b: &Block, i: usize) -> Option<(usize, &E, &E)> {
             all += leaves_loop(n) as usize;
             ok &= !matches!(n, Node::S(St { k: Sk::Return(_), .. }) | Node::E(E { k: Ex::Try(_), .. }));
             ok &= !matches!(n, Node::E(E { k: Ex::Var(x), .. }) if x == map);
-            ok &= !changes(n).iter().any(|x| mentions(k, x));
+            ok &= !changes(n, changers).iter().any(|x| mentions(k, x));
         });
         ok &= all == inside;
         ok &= !matches!(&s.k, Sk::Let { name, .. } if name == map || mentions(k, name));
@@ -5178,13 +5312,13 @@ fn walk<'a>(n: &Node<'a>, f: &mut dyn FnMut(&Node<'a>)) {
 }
 
 /// The variables that this node itself changes.
-fn changes(n: &Node) -> Vec<String> {
+fn changes(n: &Node, changers: &HashSet<String>) -> Vec<String> {
     let places: Vec<&E> = match n {
         Node::S(St { k: Sk::Assign { place, .. }, .. }) => vec![place],
         Node::E(E { k: Ex::Call(f, args), .. }) => {
             let mut all: Vec<&E> = args.iter().filter(|a| a.is_mut).map(|a| &a.e).collect();
             if let Ex::Field(b, m) = &f.k {
-                if matches!(&m[..], "push" | "pop" | "insert" | "reverse" | "sort" | "sort_by" | "remove") {
+                if matches!(&m[..], "push" | "pop" | "insert" | "reverse" | "sort" | "sort_by" | "remove") || changers.contains(m) {
                     all.push(b);
                 }
             }

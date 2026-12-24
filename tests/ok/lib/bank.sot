@@ -1,0 +1,28 @@
+// An account that only this module can change.
+struct Account { owner: str, private cents: int, private log: [str] }
+enum Mood { Good, Bad(int) }
+
+fn open(owner: str) -> Account { return Account(owner: owner, cents: 0, log: []) }
+fn balance(a: Account) -> int { return a.cents }
+fn deposit(a: mut Account, cents: int)
+  requires cents > 0 && cents < 1000000
+{
+  a.cents = a.cents +% cents
+  a.note("in {cents}")
+}
+fn withdraw(a: mut Account, cents: int) -> int! {
+  if cents > a.cents { return err("not enough") }
+  a.cents = a.cents -% cents
+  return ok(a.balance())
+}
+private fn note(a: mut Account, text: str) { a.log.push(text) }
+fn save(a: Account, fs: Files, name: str) -> void! { return fs.write(name, a.log.join(",")) }
+fn move_to(a: mut Account, b: mut Account, cents: int) -> void! {
+  let _ = a.withdraw(cents)?
+  b.cents = b.cents +% cents
+  return ok()
+}
+fn text(m: Mood) -> str {
+  match m { Good => return "good" Bad(n) => return "bad {n}" }
+}
+fn pair<T>(a: Account, x: T) -> [T] { return [x, x] }

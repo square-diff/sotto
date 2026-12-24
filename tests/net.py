@@ -60,7 +60,7 @@ def build(src, allow):
     if os.environ.get("SAN"):
         c = subprocess.run([sotto, "emit", *allow, "p.sot"], capture_output=True, text=True)
         assert not c.returncode, c.stderr
-        c = c.stdout.replace("\n  sandbox_init(", "\n  if (0) sandbox_init(")
+        c = c.stdout.replace("\n  confined = !sandbox_init(", "\n  confined = 1 || !sandbox_init(")
         subprocess.run(["cc", "-std=gnu11", "-g", "-O1", "-w", "-fno-strict-aliasing", "-fbracket-depth=4096", "-fsanitize=address,undefined",
                         "-fno-sanitize-recover=undefined", "-x", "c", "-", "-o", exe, "-lm"], input=c, text=True, check=True)
     else:

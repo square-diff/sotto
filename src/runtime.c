@@ -29,6 +29,7 @@ typedef uint64_t u64;
 #define IMMORTAL (INT64_C(1) << 62)
 // Set in programs made by `sotto test`: nothing prints, waits or connects for real.
 static bool testing;
+static bool confined;  // whether the sandbox closed
 
 // ---- stopping
 
@@ -856,7 +857,7 @@ static void rt_start(int argc, char **argv, const char *profile, bool secrets) {
 #endif
   // A second wall behind the type checker. It fails when the program is already sandboxed, which is fine.
   char *err;
-  sandbox_init(profile, 0, &err);
+  confined = !sandbox_init(profile, 0, &err);
 #endif
 }
 static void rt_flush(void) {

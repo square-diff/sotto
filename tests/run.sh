@@ -19,9 +19,12 @@ if [ "$1" != --one ]; then
     net=$!
     python3 tests/merge.py &
     merge=$!
+    python3 tests/programs.py &
+    programs=$!
     python3 tests/cli.py || bad=1
     wait $net || bad=1
     wait $merge || bad=1
+    wait $programs || bad=1
   fi
   [ "$bad" = 0 ]
   exit
@@ -35,7 +38,7 @@ case $f in
 tests/ok/*)
   if [ -n "$SAN" ]; then
     # The kernel sandbox would block the sanitizer's own setup.
-    "$S" emit $D "$f" | sed 's/^  sandbox_init(/  if (0) sandbox_init(/' >"$T/p.c" &&
+    "$S" emit $D "$f" | sed 's/^  confined = !sandbox_init(/  confined = 1 || !sandbox_init(/' >"$T/p.c" &&
       cc -std=gnu11 -g -O1 -w -fno-strict-aliasing -fbracket-depth=4096 -fsanitize=address,undefined \
         -fno-sanitize-recover=undefined "$T/p.c" -o "$T/p" -lm
   else
@@ -64,7 +67,7 @@ tests/unit/*)
     # A compiler that adds the checks, for `sotto test` to find first.
     cat >"$T/cc" <<'END'
 #!/bin/sh
-sed 's/^  sandbox_init(/  if (0) sandbox_init(/' |
+sed 's/^  confined = !sandbox_init(/  confined = 1 || !sandbox_init(/' |
   exec /usr/bin/cc "$@" -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined
 END
     chmod +x "$T/cc"
