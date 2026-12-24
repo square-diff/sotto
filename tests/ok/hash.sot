@@ -1,0 +1,12 @@
+use "std/sha256" as sha
+
+// Takes no capability at all.
+fn name_for(text: str) -> str { return sha.hash(text)[..12] }
+
+fn main(io: Console, d: Declassify) {
+  io.print(sha.hash(""))
+  io.print(name_for("abc"))
+  let s: secret str = "abc"
+  let h: secret str = sha.hex(sha.sha256(s))
+  io.print(str(d.reveal(h == sha.hash("abc"))))
+}

@@ -27,6 +27,8 @@ typedef uint64_t u64;
 #define COLD __attribute__((noinline, cold, noreturn))
 // Reference count of static data: far from zero, and never 1, so it is always copied before a change.
 #define IMMORTAL (INT64_C(1) << 62)
+// Set in programs made by `sotto test`: nothing prints, waits or connects for real.
+static bool testing;
 
 // ---- stopping
 
@@ -339,6 +341,32 @@ static int cmp_float(const void *a, const void *b) {
 }
 static int cmp_str(const void *a, const void *b) { return str_cmp(*(Str **)a, *(Str **)b); }
 
+// ---- the text of values, for a failed `assert`
+
+static bool said_enough(Str *out) { return out->len > 1000; }
+static Str *say(Str *out, Str *more) {
+  if (!said_enough(out)) out = str_append(out, more);
+  rel_s(more);
+  return out;
+}
+static Str *say_quoted(Str *out, Str *s) {
+  char b[8];
+  out = say(out, str_new("\"", 1));
+  for (i64 i = 0; i < s->len && !said_enough(out); i++) {
+    unsigned char c = s->d[i];
+    int n = c == '\n' ? snprintf(b, sizeof b, "\\n") : c == '"' || c == '\\' ? snprintf(b, sizeof b, "\\%c", c)
+          : c < 32 || c == 127 ? snprintf(b, sizeof b, "\\x%02x", c) : snprintf(b, sizeof b, "%c", c);
+    out = say(out, str_new(b, n));
+  }
+  return say(out, str_new("\"", 1));
+}
+static Str *say_end(Str *out) {
+  Str *more = str_new(" ...", 4);
+  if (said_enough(out)) out = str_append(out, more);
+  rel_s(more);
+  return out;
+}
+
 // ---- hashing: SipHash-1-3 with a random key, so crafted keys cannot force collisions
 
 static u64 hash_key[2];
@@ -362,7 +390,14 @@ static inline bool same_int(i64 a, i64 b) { return a == b; }
 
 // ---- console, environment, clock, random
 
+static Str *io_seen;  // what a test printed
 static void io_out(Str *s, bool newline) {
+  if (testing) {
+    Str *line = newline ? str_new("\n", 1) : str_alloc(0);
+    if (!io_seen) io_seen = str_alloc(0);
+    io_seen = str_append(str_append(io_seen, s), line);
+    rel_s(line);
+  }
   fwrite(s->d, 1, s->len, stdout);
   if (newline) putchar('\n');
 }
@@ -428,12 +463,17 @@ static bool env_get(Str *name, Str **out) {
   if (v) *out = str_new(v, strlen(v));
   return v != 0;
 }
+// The clock of a test moves only by sleeping. It starts at 2026-01-01, and stops before `ticks` could overflow.
+static i64 slept;
+#define MAX_SLEPT (INT64_MAX / 1000000)
 static i64 clock_now(void) {
+  if (testing) return INT64_C(1767225600000) + slept;
   struct timespec t;
   clock_gettime(CLOCK_REALTIME, &t);
   return (i64)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 static i64 clock_ticks(void) {
+  if (testing) return slept * 1000000;
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
   return (i64)t.tv_sec * 1000000000 + t.tv_nsec;
@@ -442,6 +482,7 @@ static i64 clock_ticks(void) {
 static void clock_sleep(i64 ms) {
   fflush(stdout);
   if (ms <= 0) return;
+  if (testing) { slept = ms > MAX_SLEPT - slept ? MAX_SLEPT : slept + ms; return; }
   struct timespec t = { ms / 1000, ms % 1000 * 1000000 };
   while (nanosleep(&t, &t) && errno == EINTR) {}
 }
@@ -486,6 +527,7 @@ static Str *fs_error(const char *what, Str *path, const char *why) {
   rel_s(parts[0]); rel_s(parts[1]); rel_s(parts[3]); rel_s(parts[4]);
   return s;
 }
+#define NO_LINKS "symbolic links are refused here"
 typedef struct Spot { int dir; char *name; char *copy; const char *why; } Spot;
 
 /// Finds the directory and the last name of a path. A confined `Files` walks one component at a
@@ -526,7 +568,7 @@ static Str *fs_open(Files *f, Str *p, int flags, const char *what, int *fd) {
   Spot s = fs_spot(f, p, (flags & O_ACCMODE) != O_RDONLY);
   if (!s.why) {
     *fd = openat(s.dir, s.name, flags | O_CLOEXEC | (f->dir >= 0 ? O_NOFOLLOW : 0), 0666);
-    if (*fd < 0) s.why = errno == ELOOP && f->dir >= 0 ? "symbolic links are refused here" : strerror(errno);
+    if (*fd < 0) s.why = errno == ELOOP && f->dir >= 0 ? NO_LINKS : strerror(errno);
   }
   fs_done(&s);
   return s.why ? fs_error(what, p, s.why) : 0;
@@ -577,13 +619,60 @@ static Str *fs_make_dir(Files *f, Str *p) {
   fs_done(&s);
   return s.why ? fs_error("make_dir", p, s.why) : 0;
 }
+static Str *fs_remove_dir(Files *f, Str *p) {
+  Spot s = fs_spot(f, p, 1);
+  if (!s.why && unlinkat(s.dir, s.name, AT_REMOVEDIR)) s.why = strerror(errno);
+  fs_done(&s);
+  return s.why ? fs_error("remove_dir", p, s.why) : 0;
+}
+static const char *fs_stat(Files *f, Str *p, bool follow, struct stat *st) {
+  Spot s = fs_spot(f, p, 0);
+  if (!s.why && fstatat(s.dir, s.name, st, follow && f->dir < 0 ? 0 : AT_SYMLINK_NOFOLLOW)) s.why = strerror(errno);
+  if (!s.why && follow && S_ISLNK(st->st_mode)) s.why = NO_LINKS;
+  fs_done(&s);
+  return s.why;
+}
 static bool fs_exists(Files *f, Str *p) {
   struct stat st;
-  Spot s = fs_spot(f, p, 0);
-  bool r = !s.why && !fstatat(s.dir, s.name, &st, f->dir >= 0 ? AT_SYMLINK_NOFOLLOW : 0);
-  if (r && f->dir >= 0 && S_ISLNK(st.st_mode)) r = 0;
-  fs_done(&s);
-  return r;
+  return !fs_stat(f, p, 1, &st);
+}
+static bool fs_is(Files *f, Str *p, mode_t kind) {
+  struct stat st;
+  return !fs_stat(f, p, kind != S_IFLNK, &st) && (st.st_mode & S_IFMT) == kind;
+}
+static Str *fs_size(Files *f, Str *p, i64 *out) {
+  struct stat st;
+  const char *why = fs_stat(f, p, 1, &st);
+  if (!why && !S_ISREG(st.st_mode)) why = "this is not a file";
+  if (!why) *out = st.st_size;
+  return why ? fs_error("size", p, why) : 0;
+}
+static Str *fs_modified(Files *f, Str *p, i64 *out) {
+  struct stat st;
+  const char *why = fs_stat(f, p, 1, &st);
+  if (why) return fs_error("modified", p, why);
+#ifdef __APPLE__
+  struct timespec t = st.st_mtimespec;
+#else
+  struct timespec t = st.st_mtim;
+#endif
+  *out = (i64)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+  return 0;
+}
+/// Moves the last name of each path and follows neither, so a link at the target is replaced, not written through.
+static Str *fs_rename(Files *f, Str *from, Str *to) {
+  Spot a = fs_spot(f, from, 1), b = fs_spot(f, to, 1);
+  struct stat st;
+  const char *why = a.why ? a.why : b.why;
+  if (!why && f->dir >= 0 && !fstatat(a.dir, a.name, &st, AT_SYMLINK_NOFOLLOW) && S_ISLNK(st.st_mode)) why = NO_LINKS;
+  if (!why && renameat(a.dir, a.name, b.dir, b.name)) why = strerror(errno);
+  fs_done(&a);
+  fs_done(&b);
+  if (!why) return 0;
+  Str *mid = str_new("\" to \"", 6), *both = str_join(3, (Str *[]){ from, mid, to }), *err = fs_error("rename", both, why);
+  rel_s(mid);
+  rel_s(both);
+  return err;
 }
 static Str *fs_list(Files *f, Str *p, struct As **out) {
   int fd;

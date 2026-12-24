@@ -1,0 +1,71 @@
+use "lib/geo.sot" as geo
+use "lib/order.sot" as order
+
+struct Item { name: str, price: int, key: secret int }
+
+fn cheaper(a: Item, b: Item) -> bool { return a.price < b.price }
+fn longer(a: str, b: str) -> bool { return a.len() > b.len() }
+fn down(a: int, b: int) -> bool { return a > b }
+fn always(a: int, b: int) -> bool { return true }
+fn never(a: int, b: int) -> bool { return false }
+fn odd(a: int, b: int) -> bool { return (a * 7 + b * 13) % 5 < 2 }
+fn shorter(a: secret str, b: secret str) -> bool { return a.len() < b.len() }
+fn by_first(a: [int], b: [int]) -> bool {
+  var x = a
+  x.sort_by(down)
+  return x[0] < b[0]
+}
+
+struct Shop { items: [Item] }
+
+fn main(io: Console, d: Declassify) {
+  var xs: [int] = []
+  for i in 0..1000 { xs.push(i * 7919 % 1009) }
+  let before = xs
+  xs.sort_by(down)
+  var sorted = true
+  for i in 1..xs.len() { sorted = sorted && xs[i - 1] >= xs[i] }
+  var plain = before
+  plain.sort()
+  var back = xs
+  back.sort()
+  io.print("{sorted} {back == plain} {before[1]}")
+
+  // Whatever the function says, no element is lost or doubled.
+  for n in [0, 1, 2, 3, 7, 8, 9, 1000] {
+    let part = before[..n]
+    var a = part
+    var b = part
+    var c = part
+    a.sort_by(always)
+    b.sort_by(never)
+    c.sort_by(odd)
+    io.write("{b == part} ")
+    var want = part
+    want.sort()
+    a.sort()
+    c.sort()
+    io.print("{a == want} {c == want}")
+  }
+
+  var shop = Shop(items: [])
+  for w in "d3 b1 c3 a2 e1".split(" ") {
+    shop.items.push(Item(name: w[0..1], price: parse_int(w[1..]) ?? 0, key: w[0]))
+  }
+  shop.items.sort_by(cheaper)
+  for it in shop.items { io.write("{it.name}{it.price}{d.reveal(it.key)} ") }  // equal ones keep their order
+  io.print("")
+
+  var words = "a bbb cc dddd ee".split(" ")
+  words.sort_by(longer)
+  io.print(words.join(" "))
+  var points = [geo.Point(x: 2, y: 1), geo.Point(x: 1, y: 5)]
+  points.sort_by(order.left)
+  io.print("{points[0].x} {points[1].x}")
+  var hidden: [secret str] = ["long one", "short"]
+  hidden.sort_by(shorter)
+  io.print(d.reveal(hidden[0]))
+  var nested = [[3, 9], [1, 2], [0, 4]]
+  nested.sort_by(by_first)
+  io.print("{nested.len()}")
+}

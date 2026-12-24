@@ -1,0 +1,2 @@
+// error: `Net` has no method `raw_reply`
+test "x" (net: Net) { net.raw_reply(["no"]) }

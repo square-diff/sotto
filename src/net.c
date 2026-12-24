@@ -203,6 +203,17 @@ static Str *net_with_header(Net *n, Str *name, Str *value, Net **out) {
   return 0;
 }
 
+// What a test gave as replies, each as `net_raw` returns them or only an error, and the requests that took them:
+// method, url, body, count, name, value, ...
+static struct As **net_replies, *net_seen;
+static i64 net_given, net_taken;
+static void net_reply(Net *n, struct As *reply) {
+  if (!testing) trap("Net.reply", "this only works in a test");
+  net_replies = obj_grow(net_replies, size_of(0, net_given + 1, sizeof *net_replies));
+  net_replies[net_given++] = ret_As(reply);
+}
+static struct As *net_sent(Net *n) { return net_seen ? ret_As(net_seen) : As_new(0); }
+
 typedef struct Reply { Str *body; struct As *headers; i64 header_bytes; bool too_large; } Reply;
 static size_t net_on_body(char *d, size_t each, size_t n, void *p) {
   Reply *r = p;
@@ -252,6 +263,27 @@ static Lines *net_line(Lines *lines, Str *name, Str *value) {
   return l;
 }
 
+/// Stands for the network in a test. Returns why the request failed, or null.
+static const char *net_pretend(Net *n, Str *method, Str *url, struct As *headers, Str *body, Reply *r, long *status) {
+  if (net_taken == net_given) trap_str("Net", fs_error(method->d, url, "this test has no reply left for this; give one first with `net.reply(...)`"));
+  struct As *all = net_seen ? net_seen : As_new(8), *reply = net_replies[net_taken++];
+  all = As_push(As_push(all, ret_s(method)), ret_s(url));
+  all = As_push(As_push(all, ret_s(body)), str_int(headers->len + 2 * n->names->len));
+  for (i64 i = 0; i < headers->len; i++) all = As_push(all, i % 2 ? ret_s(headers->d[i]) : str_lower(headers->d[i]));
+  for (i64 i = 0; i < n->names->len; i++) {
+    // A copy: like the host it stands for, the test may see the value.
+    all = As_push(As_push(all, str_lower(n->names->d[i])), str_new(n->values->d[i]->d, n->values->d[i]->len));
+  }
+  net_seen = all;
+  if (reply->len == 1) return reply->d[0]->d;
+  *status = atol(reply->d[0]->d);
+  rel_s(r->body);
+  r->body = strcmp(method->d, "HEAD") ? ret_s(reply->d[1]) : str_alloc(0);
+  rel_As(r->headers);
+  r->headers = As_slice(reply, 2, reply->len);
+  return 0;
+}
+
 /// One request, or several when it follows redirects. `headers` is name, value, name, value. The result is status, body, name, value, ...
 static Str *net_raw(Net *n, Str *method, Str *url, struct As *headers, Str *body, bool follow, struct As **out) {
   static const char *methods[] = { "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS" };
@@ -267,7 +299,7 @@ static Str *net_raw(Net *n, Str *method, Str *url, struct As *headers, Str *body
   }
   if (why) return fs_error(method->d, url, why);
 
-  char message[256] = "", *next = 0;
+  char message[256] = "", *next = 0, *full = 0;
   long status = 0;
   void *u = curl.url();
   Str *origin = 0;
@@ -278,6 +310,17 @@ static Str *net_raw(Net *n, Str *method, Str *url, struct As *headers, Str *body
     if ((why = net_refuses(n, origin))) break;
     i64 left = end - clock_ticks() / 1000000;
     if (left <= 0) { why = "it took over 5 minutes"; break; }
+    if (testing) {
+      Str *here = hops && !curl.url_get(u, U_URL, &full, 0) ? str_new(full, strlen(full)) : ret_s(url);
+      curl.free(full);
+      full = 0;
+      why = net_pretend(n, method, here, headers, body, &r, &status);
+      rel_s(here);
+      Str *to = 0;
+      for (i64 i = 0; i < r.headers->len; i += 2) if (same_word(r.headers->d[i], "location")) to = r.headers->d[i + 1];
+      next = to ? to->d : 0;
+      goto answered;
+    }
     Lines *lines = 0;
     for (i64 i = 0; i + 1 < headers->len; i += 2) lines = net_line(lines, headers->d[i], headers->d[i + 1]);
     for (i64 i = 0; i < n->names->len; i++) lines = net_line(lines, n->names->d[i], n->values->d[i]);
@@ -303,8 +346,9 @@ static Str *net_raw(Net *n, Str *method, Str *url, struct As *headers, Str *body
     curl.easy_getinfo(curl_handle, I_RESPONSE_CODE, &status);
     if (r.too_large) why = "the response is over 100 MB";
     else if (code) why = message[0] ? message : curl.easy_strerror(code);
-    if (why || !follow || !(status == 301 || status == 302 || status == 303 || status == 307 || status == 308)) break;
     curl.easy_getinfo(curl_handle, I_REDIRECT_URL, &next);
+  answered:
+    if (why || !follow || !(status == 301 || status == 302 || status == 303 || status == 307 || status == 308)) break;
     if (!next) break;
     if (hops == NET_MAX_REDIRECTS) { why = "too many redirects"; break; }
     if (!net_parse(u, next, strlen(next), &why)) break;
@@ -314,8 +358,8 @@ static Str *net_raw(Net *n, Str *method, Str *url, struct As *headers, Str *body
     else if (net_refuses(n, to)) why = "it redirects to a host that this Net does not allow";
     rel_s(origin);
     origin = to;
-    r.body->len = 0;
-    r.body->d[0] = 0;
+    rel_s(r.body);
+    r.body = str_alloc(0);
     r.header_bytes = 0;
   }
   Str *err = why ? fs_error(method->d, url, why) : 0;

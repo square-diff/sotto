@@ -15,16 +15,17 @@ extern "C" {
 }
 const SIGINT: i32 = 2;
 const SIG_IGN: usize = 1;
+const SIG_DFL: usize = 0;
 
 const USAGE: &str = "\
-Sotto 0.4.0
+Sotto 0.5.0
 
   sotto run file.sot [args]       compile and run
   sotto build file.sot [-o out]   compile to a program
   sotto check file.sot            report errors only
-  sotto test file.sot             run the `test` blocks in a file
+  sotto test file.sot             run the `test` blocks in a file and its modules
   sotto prove file.sot            list the checks that are left to run time
-  sotto audit file.sot            show what a program can touch, and where
+  sotto audit file.sot            show what a program and its modules can touch
   sotto emit file.sot             print the generated C
   sotto guide                     print the whole language on one page
 
@@ -86,11 +87,17 @@ impl Sources {
         };
         let i = self.mods.len();
         self.seen.insert(key, i);
-        self.mods.push(Module { file: shown.display().to_string(), builtin: builtin.is_some(), items: vec![], uses: HashMap::new() });
+        // A copy of a module of the standard library is one too, so its own tests can run.
+        let known = STD.iter().any(|s| s.1.as_bytes() == &text[..]);
+        self.mods.push(Module { file: shown.display().to_string(), builtin: known, items: vec![], uses: HashMap::new() });
         self.text.push(text);
         let items = syntax::parse(&self.text[i], i)?;
         for (pos, item) in &items {
             if let Item::Use { path, alias } = item {
+                if path.chars().any(char::is_control) || syntax::find_bidi(path.as_bytes()).is_some() {
+                    // It would garble every message and audit that names the file.
+                    return syntax::fail(*pos, "a module path cannot have control characters");
+                }
                 let m = if path.starts_with("std/") {
                     match STD.iter().find(|s| s.0 == path) {
                         Some(s) => self.load(Path::new(path), Some(s.1), *pos)?,
@@ -147,7 +154,10 @@ fn show_errors(src: &Sources, file: &str, errors: &[Error], as_json: bool) -> ! 
         eprintln!("{}:{}:{}: error: {}", name, e.pos.line, e.pos.col, e.msg);
         let line = src.text.get(e.pos.file).and_then(|t| t.split(|b| *b == b'\n').nth(e.pos.line as usize - 1));
         if let Some(line) = line.filter(|l| !l.iter().all(u8::is_ascii_whitespace)) {
-            let line = String::from_utf8_lossy(line).replace('\t', " ");
+            let mut line = String::from_utf8_lossy(line).replace('\t', " ");
+            while let Some((at, _)) = syntax::find_bidi(line.as_bytes()) {
+                line.replace_range(at..at + 3, "\u{fffd}");
+            }
             eprintln!("  {}\n  {:>w$}", line, "^", w = e.pos.col as usize);
         }
     }
@@ -176,14 +186,16 @@ fn cc(c: &str, out: &Path) {
     }
 }
 
-/// A private directory for a program that is about to run.
-fn temp_dir() -> PathBuf {
+/// A name for a private directory. Its real path, because the kernel compares those.
+fn temp_name() -> PathBuf {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!("sotto-{}-{}", std::process::id(), nanos));
-    if let Err(e) = std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+    let base = std::env::temp_dir();
+    base.canonicalize().unwrap_or(base).join(format!("sotto-{}-{}", std::process::id(), nanos))
+}
+fn make_dir(dir: &Path) {
+    if let Err(e) = std::fs::DirBuilder::new().mode(0o700).create(dir) {
         die(format!("cannot create {}: {}", dir.display(), e));
     }
-    dir
 }
 
 struct Options {
@@ -229,7 +241,7 @@ fn compile(file: &str, testing: bool, opt: &Options) -> (Sources, Output) {
     if let Err(e) = src.load(Path::new(file), None, Pos { file: usize::MAX, line: 1, col: 1 }) {
         show_errors(&src, file, &[e], opt.json);
     }
-    if src.text.iter().any(|t| [&b"Net"[..], b"Response"].iter().any(|w| t.windows(w.len()).any(|x| x == *w))) {
+    if src.text.iter().any(|t| [&b"Net"[..], b"Response", b"Request"].iter().any(|w| t.windows(w.len()).any(|x| x == *w))) {
         let (_, text) = STD.iter().find(|s| s.0 == gen::HTTP).unwrap();
         if let Err(e) = src.load(Path::new(gen::HTTP), Some(text), Pos { file: 0, line: 1, col: 1 }) {
             show_errors(&src, file, &[e], opt.json);
@@ -252,7 +264,8 @@ fn compile(file: &str, testing: bool, opt: &Options) -> (Sources, Output) {
 
 fn run(file: &str, args: &[String], opt: &Options) {
     let (_, out) = compile(file, false, opt);
-    let dir = temp_dir();
+    let dir = temp_name();
+    make_dir(&dir);
     let exe = dir.join("program");
     cc(&out.c, &exe);
     let child = Command::new(&exe).args(args).spawn();
@@ -266,24 +279,40 @@ fn run(file: &str, args: &[String], opt: &Options) {
     }
 }
 
-fn test(file: &str, opt: &Options) {
-    let (_, out) = compile(file, true, opt);
-    let dir = temp_dir();
+fn test(file: &str, mut opt: Options) {
+    let dir = temp_name();
+    // Outside of it, the program that runs the tests cannot touch any file.
+    let files = dir.join("files");
+    opt.limits.files = Some(files.to_str().unwrap_or_else(|| die("the directory for temporary files is not UTF-8")).to_string());
+    let (src, out) = compile(file, true, &opt);
+    make_dir(&dir);
+    make_dir(&files);
     let exe = dir.join("program");
     cc(&out.c, &exe);
     let (mut rows, mut failed) = (vec![], 0);
-    for (i, name) in out.tests.iter().enumerate() {
+    for (i, (module, name)) in out.tests.iter().enumerate() {
+        make_dir(&files.join(i.to_string()));
         // One process each, so a trap ends only its own test.
-        let r = match Command::new(&exe).arg(i.to_string()).stdin(Stdio::null()).output() {
-            Ok(r) => r,
-            Err(e) => die(e),
+        let child = Command::new(&exe).arg(i.to_string()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+        // Ctrl-C ends the test; this process stays to clean up after it.
+        unsafe { signal(SIGINT, SIG_IGN) };
+        let r = child.and_then(|c| c.wait_with_output());
+        unsafe { signal(SIGINT, SIG_DFL) };
+        let r = match r {
+            Ok(r) if r.status.signal() != Some(SIGINT) => r,
+            r => {
+                let _ = std::fs::remove_dir_all(&dir);
+                r.map_or_else(|e| die(e), |_| exit(128 + SIGINT))
+            }
         };
+        let file = &src.mods[*module].file;
         let (ok, why) = (r.status.success(), String::from_utf8_lossy(&r.stderr).trim().to_string());
         failed += !ok as u32;
         if opt.json {
-            rows.push(format!("{{\"name\":{},\"ok\":{},\"output\":{}}}", json(name), ok, json(&why)));
+            rows.push(format!("{{\"file\":{},\"name\":{},\"ok\":{},\"output\":{}}}", json(file), json(name), ok, json(&why)));
         } else {
-            println!("{} {}{}", if ok { "ok  " } else { "FAIL" }, name, if ok { String::new() } else { format!("\n     {}", why) });
+            let place = if *module > 0 { format!("{}: ", file) } else { String::new() };
+            println!("{} {}{}{}", if ok { "ok  " } else { "FAIL" }, place, name, if ok { String::new() } else { format!("\n     {}", why) });
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -300,15 +329,37 @@ fn audit(file: &str, opt: &Options) {
     let caps: Vec<_> = out.caps.iter().map(|c| format!("{:?}", c)).collect();
     if opt.json {
         let caps: Vec<_> = caps.iter().map(|c| json(c)).collect();
-        let uses: Vec<_> = out.uses.iter().map(|(p, what)| {
-            format!("{{\"file\":{},\"line\":{},\"col\":{},\"call\":{}}}", json(&src.mods[p.file].file), p.line, p.col, json(what))
+        let uses: Vec<_> = out.uses.iter().map(|u| {
+            let value = u.value.as_ref().map_or("null".into(), |v| json(v));
+            format!(
+                "{{\"file\":{},\"line\":{},\"col\":{},\"call\":{},\"value\":{}}}",
+                json(&src.mods[u.pos.file].file), u.pos.line, u.pos.col, json(&u.call), value
+            )
         }).collect();
-        println!("{{\"ok\":true,\"capabilities\":[{}],\"uses\":[{}]}}", caps.join(","), uses.join(","));
+        let list = |all: &[String]| all.iter().map(|s| json(s)).collect::<Vec<_>>().join(",");
+        let grants: Vec<_> = out.grants.iter().map(|g| {
+            format!(
+                "{{\"to\":{},\"function\":{},\"parameter\":{},\"type\":{},\"holds\":[{}],\"limits\":[{}],\"from\":{},\"line\":{},\"col\":{}}}",
+                json(&g.to), json(&g.function), json(&g.param), json(&g.ty), list(&g.holds), list(&g.limits), json(&g.from), g.line, g.col
+            )
+        }).collect();
+        println!("{{\"ok\":true,\"capabilities\":[{}],\"given\":[{}],\"uses\":[{}]}}", caps.join(","), grants.join(","), uses.join(","));
         return;
     }
     println!("capabilities: {}", if caps.is_empty() { "none".into() } else { caps.join(", ") });
-    for (p, what) in &out.uses {
-        println!("  {:<22} {}:{}:{}", what, src.mods[p.file].file, p.line, p.col);
+    // Without line numbers, so that comparing two versions shows only what changed.
+    let mut given: Vec<_> = out.grants.iter().map(|g| {
+        let holds = if g.holds.is_empty() { String::new() } else { format!(" with {} inside", g.holds.join(", ")) };
+        let limits = if g.limits.is_empty() { String::new() } else { format!(", {}", g.limits.join("; or ")) };
+        format!("  {} {}({}) gets {}{}{}, from {}", g.to, g.function, g.param, g.ty, holds, limits, g.from)
+    }).collect();
+    given.dedup();
+    println!("given to other modules:{}", if given.is_empty() { " none" } else { "" });
+    given.iter().for_each(|g| println!("{}", g));
+    println!("used:{}", if out.uses.is_empty() { " none" } else { "" });
+    for u in &out.uses {
+        let what = u.value.iter().fold(u.call.clone(), |c, v| c + " " + v);
+        println!("  {:<34} {}:{}:{}", what, src.mods[u.pos.file].file, u.pos.line, u.pos.col);
     }
 }
 
@@ -322,7 +373,7 @@ fn has_main(file: &str) -> bool {
 /// Lists the checks that are left to run time.
 fn prove(file: &str, opt: &Options) {
     let (src, out) = compile(file, !has_main(file), opt);
-    let own: Vec<_> = out.checks.iter().filter(|c| !src.mods[c.pos.file].builtin).collect();
+    let own: Vec<_> = out.checks.iter().filter(|c| c.pos.file == 0 || !src.mods[c.pos.file].builtin).collect();
     let left: Vec<_> = own.iter().filter(|c| !c.proved).collect();
     if opt.json {
         let rows: Vec<_> = left.iter().map(|c| {
@@ -380,7 +431,7 @@ fn cli() {
     }
     match &cmd[..] {
         "run" => run(&file, &args, &opt),
-        "test" => test(&file, &opt),
+        "test" => test(&file, opt),
         "audit" => audit(&file, &opt),
         "emit" => print!("{}", compile(&file, false, &opt).1.c),
         "prove" => prove(&file, &opt),

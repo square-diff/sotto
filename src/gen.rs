@@ -6,7 +6,7 @@
 
 use crate::prove::{self, Cond, Kind, Lin, Prover, Range, State, INT};
 use crate::syntax::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -153,12 +153,55 @@ enum Space {
     Enum(usize),
 }
 
+/// A call on a capability.
+pub struct Use {
+    pub pos: Pos,
+    pub call: String,
+    /// What was given to `only` or `with_header`, in quotes if it is a literal.
+    pub value: Option<String>,
+}
+/// A capability that came from a parameter of the current function, and how it was narrowed since.
+#[derive(Clone)]
+struct Via {
+    param: Option<usize>,
+    steps: Vec<String>,
+}
+/// A call that hands over a capability, or a value that can hold one.
+struct Pass {
+    pos: Pos,
+    from: usize,
+    to: usize,
+    param: usize,
+    via: Via,
+}
+/// What `sotto audit` says of capabilities that one module gives another.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub struct Grant {
+    pub to: String,
+    pub function: String,
+    pub index: usize,
+    pub param: String,
+    pub ty: String,
+    /// Set when `ty` only has capabilities inside.
+    pub holds: Vec<String>,
+    /// All the ways it can be limited, depending on who calls. Empty for a capability that has no limits.
+    pub limits: Vec<String>,
+    pub from: String,
+    pub line: u32,
+    pub col: u32,
+}
+const IN_FULL: &str = "in full";
+const NOT_KNOWN: &str = "limits not known";
+const TOO_MANY: &str = "limits not known, too many ways to follow";
+
 /// What the compiler learned about a program, for the command line to use.
 pub struct Output {
     pub c: String,
     pub caps: Vec<Cap>,
-    pub tests: Vec<String>,
-    pub uses: Vec<(Pos, String)>,
+    /// Module and name.
+    pub tests: Vec<(usize, String)>,
+    pub uses: Vec<Use>,
+    pub grants: Vec<Grant>,
     pub checks: Vec<Check>,
 }
 
@@ -173,10 +216,15 @@ pub struct Gen<'a> {
     seen: HashSet<Ty>,
     /// Types that need a generated `==`.
     equal: Vec<Ty>,
+    /// Types that need a text form, for a failed `assert`.
+    shows: Vec<Ty>,
     strings: HashMap<Vec<u8>, usize>,
     string_defs: String,
     errors: Vec<Error>,
-    uses: Vec<(Pos, String)>,
+    uses: Vec<Use>,
+    passes: Vec<Pass>,
+    /// Where the capability in a C variable came from. What is missing here is not known.
+    from: HashMap<String, Via>,
     has_secrets: bool,
     // Per function.
     module: usize,
@@ -275,6 +323,7 @@ fn closest<'b>(name: &str, all: impl Iterator<Item = &'b str>) -> String {
 /// What `--allow` leaves of the capabilities given to `main`.
 #[derive(Default)]
 pub struct Limits {
+    /// For tests, a directory that holds one directory for each: `0`, `1`, ...
     pub files: Option<String>,
     /// Hosts for `Net`; none means any.
     pub hosts: Vec<String>,
@@ -291,10 +340,13 @@ pub fn generate(mods: &[Module], testing: bool, doubt: bool, limits: &Limits) ->
         types: vec![],
         seen: HashSet::new(),
         equal: vec![],
+        shows: vec![],
         strings: HashMap::new(),
         string_defs: String::new(),
         errors: vec![],
         uses: vec![],
+        passes: vec![],
+        from: HashMap::new(),
         has_secrets: false,
         module: 0,
         body: String::new(),
@@ -409,8 +461,10 @@ impl<'a> Gen<'a> {
                             }
                             self.check_local_name(&p.name, p.pos);
                             let t = self.ty_or_bad(&p.ty);
-                            if *is_test && (t != Ty::Cap(Cap::Declassify) || p.is_mut) {
-                                self.report(p.pos, "a test can only take `Declassify`");
+                            if *is_test && t == Ty::Cap(Cap::Env) {
+                                self.report(p.pos, "a test cannot take `Env`; give the function under test the values that it needs");
+                            } else if *is_test && t != Bad && (!matches!(t, Ty::Cap(_)) || p.is_mut || out.iter().any(|q| q.2 == t)) {
+                                self.report(p.pos, "each parameter of a test must be a different capability, such as `fs: Files`");
                             }
                             out.push((p.name.clone(), p.is_mut, t));
                         }
@@ -463,17 +517,19 @@ impl<'a> Gen<'a> {
                     self.in_test = *is_test;
                     self.keep_old = true;
                     self.needs_old = false;
-                    let before = (self.uses.len(), self.checks.len(), self.errors.len());
+                    let before = (self.uses.len(), self.checks.len(), self.errors.len(), self.passes.len());
                     let mut head = self.function(fi, body, *pos);
                     if !self.needs_old && self.errors.len() == before.2 && !self.old.is_empty() {
                         // Every `old` was proved away, so do not copy the old values at all.
                         self.keep_old = false;
                         self.uses.truncate(before.0);
                         self.checks.truncate(before.1);
+                        self.passes.truncate(before.3);
                         head = self.function(fi, body, *pos);
                     }
-                    if *is_test && mi == 0 {
-                        tests.push((name.clone(), fi));
+                    // Those of the standard library only run when it is the file being tested.
+                    if *is_test && (mi == 0 || !m.builtin) {
+                        tests.push((mi, name.clone(), fi));
                     }
                     writeln!(protos, "{};", head).unwrap();
                     writeln!(code, "{} {{\n{}}}\n", head, self.body).unwrap();
@@ -486,9 +542,29 @@ impl<'a> Gen<'a> {
         let mut caps = vec![];
         let mut start = String::new();
         if testing {
-            for (i, (_, f)) in tests.iter().enumerate() {
-                let args = vec!["0"; self.fns[*f].params.len()].join(", ");
-                writeln!(start, "  if (which == {}) f{}({});", i, f, args).unwrap();
+            for (i, (_, _, f)) in tests.iter().enumerate() {
+                let (mut args, mut made, mut done) = (vec![], String::new(), String::new());
+                for (_, _, t) in &self.fns[*f].params {
+                    let c = if let Ty::Cap(c) = t { *c } else { unreachable!("checked above") };
+                    if !caps.contains(&c) {
+                        caps.push(c);
+                    }
+                    args.push(match c {
+                        Cap::Files => {
+                            let dir = format!("{}/{}", limits.files.as_deref().unwrap_or(""), i);
+                            write!(made, "Files *files = files_in({}); ", c_string(dir.as_bytes())).unwrap();
+                            done += " rel_F(files);";
+                            "files"
+                        }
+                        Cap::Net => {
+                            made += "Net *net = net_any(); ";
+                            done += " rel_N(net);";
+                            "net"
+                        }
+                        _ => "0",
+                    });
+                }
+                writeln!(start, "  if (which == {}) {{ {}f{}({});{} }}", i, made, f, args.join(", "), done).unwrap();
             }
         } else if let Some(Sym::Fn(f)) = self.names[0].get("main").cloned() {
             let pos = self.fns[f].pos;
@@ -563,28 +639,114 @@ impl<'a> Gen<'a> {
             Some(d) => write!(profile, "(allow file* (subpath \"{}\"))", d.replace('\\', "\\\\").replace('"', "\\\"")).unwrap(),
             None => profile += "(allow file*)",
         }
-        if caps.contains(&Cap::Net) {
+        if caps.contains(&Cap::Net) && !testing {
             // Looking up names, and judging certificates.
             profile += "(allow network-outbound (remote tcp) (literal \"/private/var/run/mDNSResponder\"))(allow system-socket)(allow mach-lookup (global-name \"com.apple.TrustEvaluationAgent\"))\
                 (allow file-read-metadata (literal \"/var\") (literal \"/etc\"))(allow file-read* (literal \"/private/etc/ssl/cert.pem\"))";
         }
         let load = if caps.contains(&Cap::Net) { "  net_start();\n" } else { "" };
-        let which = if testing { "  int which = argc > 1 ? atoi(argv[1]) : -1;\n" } else { "" };
+        let which = if testing { "  int which = argc > 1 ? atoi(argv[1]) : -1;\n  testing = 1;\n" } else { "" };
         write!(
             c,
             "int main(int argc, char **argv) {{\n  int code = 0;\n{}  rt_start(argc, argv, {}, {});\n{}{}  rt_flush();\n  return code;\n}}\n",
             load, c_string(profile.as_bytes()), self.has_secrets as u8, which, start
         )
         .unwrap();
-        self.uses.sort_by_key(|u| (u.0.file, u.0.line, u.0.col));
+        self.uses.sort_by_key(|u| (u.pos.file, u.pos.line, u.pos.col));
         self.checks.sort_by_key(|u| (u.pos.file, u.pos.line, u.pos.col));
         Ok(Output {
             c,
             caps,
-            tests: tests.into_iter().map(|t| t.0).collect(),
+            tests: tests.into_iter().map(|t| (t.0, t.1)).collect(),
+            grants: self.grants(),
             uses: std::mem::take(&mut self.uses),
             checks: std::mem::take(&mut self.checks),
         })
+    }
+
+    /// Follows capabilities from `main` through every call, and lists the ones that go from one module to another.
+    fn grants(&self) -> Vec<Grant> {
+        // All the limits that each parameter can have. None at all means that no call from `main` gets there.
+        let mut ways: HashMap<(usize, usize), BTreeSet<String>> = HashMap::new();
+        if let Some(Sym::Fn(f)) = self.names[0].get("main") {
+            for n in 0..self.fns[*f].params.len() {
+                ways.insert((*f, n), BTreeSet::from([IN_FULL.to_string()]));
+            }
+        }
+        let limits = |p: &Pass, ways: &HashMap<(usize, usize), BTreeSet<String>>| -> BTreeSet<String> {
+            let start = match p.via.param {
+                Some(n) => ways.get(&(p.from, n)).cloned().unwrap_or_default(),
+                None => BTreeSet::from([NOT_KNOWN.to_string()]),
+            };
+            let steps = p.via.steps.join(", ");
+            start.into_iter().map(|s| match &s[..] {
+                _ if steps.is_empty() => s,
+                IN_FULL => steps.clone(),
+                _ => s + ", " + &steps,
+            }).collect()
+        };
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for p in &self.passes {
+                let new = limits(p, &ways);
+                let all = ways.entry((p.to, p.param)).or_default();
+                if all.contains(TOO_MANY) {
+                    continue;
+                }
+                let before = all.len();
+                all.extend(new);
+                changed |= all.len() > before;
+                // Recursion can narrow without end.
+                if all.len() > 8 || all.iter().any(|s| s.len() > 400) {
+                    *all = BTreeSet::from([TOO_MANY.to_string()]);
+                }
+            }
+        }
+        let mut out = vec![];
+        for p in &self.passes {
+            let (from, to) = (&self.fns[p.from], &self.fns[p.to]);
+            if from.module == to.module {
+                continue;
+            }
+            let (name, _, t) = &to.params[p.param];
+            let caps = self.caps_in(t);
+            let limited = caps.iter().any(|c| matches!(c, Cap::Files | Cap::Net));
+            let mut all: Vec<_> = if limited { limits(p, &ways).into_iter().collect() } else { vec![] };
+            if limited && all.is_empty() {
+                all.push("not reached from `main`".into());
+            }
+            out.push(Grant {
+                to: self.mods[to.module].file.clone(),
+                function: to.name.clone(),
+                index: p.param,
+                param: name.clone(),
+                ty: self.show(t),
+                holds: if self.one_cap(t) { vec![] } else { caps.iter().map(|c| format!("{:?}", c)).collect() },
+                limits: all,
+                from: self.mods[from.module].file.clone(),
+                line: p.pos.line,
+                col: p.pos.col,
+            });
+        }
+        out.sort();
+        out
+    }
+    /// Where the capability in a value came from. An optional or a result shares it with what is inside.
+    fn via(&self, c: &str) -> Option<Via> {
+        self.from.get(c.trim_end_matches(".v")).cloned()
+    }
+    fn same_via(&mut self, from: &str, to: &str) {
+        if let Some(v) = self.via(from) {
+            self.from.insert(to.to_string(), v);
+        }
+    }
+    /// How the audit shows a string that narrows a capability.
+    fn quoted(&self, c: &str) -> String {
+        match self.strings.iter().find(|s| format!("((Str *)&s{})", s.1) == c) {
+            Some((b, _)) => format!("\"{}\"", b.iter().flat_map(|c| std::ascii::escape_default(*c)).map(char::from).collect::<String>()),
+            None => "(decided at run time)".into(),
+        }
     }
 
     fn report(&mut self, pos: Pos, msg: impl Into<String>) {
@@ -674,7 +836,7 @@ impl<'a> Gen<'a> {
                         "Map" | "HashMap" | "Dict" | "dict" | "map" => "; a map is written `[K: V]`".to_string(),
                         _ => closest(n, self.names[self.module].keys().map(|s| &s[..]).chain(TYPE_NAMES.iter().copied())),
                     };
-                    let http = if n == "Response" && !self.names[self.module].contains_key(n) { self.http() } else { None };
+                    let http = if matches!(&n[..], "Response" | "Request") && !self.names[self.module].contains_key(n) { self.http() } else { None };
                     return self.named(http.unwrap_or(self.module), n, *pos, hint);
                 }
             },
@@ -962,7 +1124,74 @@ impl<'a> Gen<'a> {
             }
         }
         // Array, map and enum bodies are complete here, which the release functions need.
-        out + &fns + &self.equal_defs()
+        out + &fns + &self.equal_defs() + &self.show_defs()
+    }
+
+    /// C text that adds the text form of a value to the string `out`.
+    fn shown(&mut self, t: &Ty, x: &str) -> String {
+        match t {
+            Int => format!("out = say(out, str_int({}));", x),
+            Float => format!("out = say(out, str_float({}));", x),
+            Bool => format!("out = say(out, str_bool({}));", x),
+            Str => format!("out = say_quoted(out, {});", x),
+            _ => {
+                if !self.shows.contains(t) {
+                    self.shows.push(t.clone());
+                }
+                format!("out = show_{}(out, {});", self.id(t), x)
+            }
+        }
+    }
+    fn show_defs(&mut self) -> String {
+        let (mut protos, mut out) = (String::new(), String::new());
+        let word = |s: &str| format!("out = say(out, str_new({}, {}));", c_string(s.as_bytes()), s.len());
+        let mut n = 0;
+        while let Some(t) = self.shows.get(n).cloned() {
+            n += 1;
+            let body = match &t {
+                Arr(x) => format!(
+                    "{} for (i64 i = 0; i < x->len && !said_enough(out); i++) {{ if (i) {} {} }} {}",
+                    word("["), word(", "), self.shown(x, "x->d[i]"), word("]")
+                ),
+                Map(k, v) => {
+                    let (k, v) = (self.shown(k, "x->e[i].k"), self.shown(v, "x->e[i].v"));
+                    format!(
+                        "{} bool any = 0; for (i64 i = 0; i < x->used && !said_enough(out); i++) if (x->e[i].live) {{ if (any) {} any = 1; {} {} {} }} if (!any) {} {}",
+                        word("["), word(", "), k, word(": "), v, word(":"), word("]")
+                    )
+                }
+                Opt(v) => format!("if (!x.has) {} else {{ {} {} {} }}", word("none"), word("some("), self.shown(v, "x.v"), word(")")),
+                Struct(i) => {
+                    let mut s = word(&format!("{}(", self.structs[*i].name));
+                    for (j, (name, t)) in self.structs[*i].fields.clone().iter().enumerate() {
+                        s += &word(&format!("{}{}: ", if j > 0 { ", " } else { "" }, name));
+                        s += &self.shown(t, &format!("x.f{}", j));
+                    }
+                    s + &word(")")
+                }
+                Enum(i) => {
+                    let simple = self.simple_enum(*i);
+                    let mut s = String::new();
+                    for (j, (name, ts)) in self.enums[*i].variants.clone().iter().enumerate() {
+                        write!(s, "if ({} == {}) {{ {}", if simple { "x" } else { "x->tag" }, j, word(&format!("{}.{}", self.enums[*i].name, name))).unwrap();
+                        for (k, t) in ts.iter().enumerate() {
+                            s += &word(if k == 0 { "(" } else { ", " });
+                            s += &self.shown(t, &format!("x->v{}.a{}", j, k));
+                        }
+                        if !ts.is_empty() {
+                            s += &word(")");
+                        }
+                        s += " }\n  ";
+                    }
+                    s
+                }
+                _ => unreachable!("not a comparable type"),
+            };
+            let head = format!("static Str *show_{}(Str *out, {} x)", self.id(&t), self.ctype(&t));
+            writeln!(protos, "{};", head).unwrap();
+            writeln!(out, "{} {{\n  if (said_enough(out)) return out;\n  {}\n  return out;\n}}", head, body).unwrap();
+        }
+        protos + &out
     }
 
     /// Whether `==` works: no secret, capability or `void` anywhere inside.
@@ -1078,7 +1307,9 @@ impl<'a> Gen<'a> {
         }
         let r = self.retain(&op.ty, &op.c);
         let v = op.v;
-        Op { v, ..self.made(op.ty, &r) }
+        let new = Op { v, ..self.made(op.ty, &r) };
+        self.same_via(&op.c, &new.c);
+        new
     }
     /// Moves an owned value out, so that no scope releases it. Returns its C text.
     fn take(&mut self, op: &Op) -> String {
@@ -1317,12 +1548,14 @@ impl<'a> Gen<'a> {
     fn dry<X>(&mut self, f: impl FnOnce(&mut Self) -> X) -> X {
         let (body, errors, uses, checks, facts) =
             (self.body.len(), self.errors.len(), self.uses.len(), self.checks.len(), self.p.facts.clone());
+        let passes = self.passes.len();
         let (scopes, decl, unique, old) = (self.scopes.clone(), self.decl.take(), self.unique.clone(), self.needs_old);
         let loops = self.loops.len();
         let x = f(self);
         self.body.truncate(body);
         self.errors.truncate(errors);
         self.uses.truncate(uses);
+        self.passes.truncate(passes);
         self.checks.truncate(checks);
         self.loops.truncate(loops);
         self.p.facts = facts;
@@ -1681,9 +1914,13 @@ impl<'a> Gen<'a> {
         self.current = fi;
         self.trials_left = 20_000;
         self.old.clear();
+        self.from.clear();
         let mut head = vec![];
-        for (n, is_mut, t) in self.fns[fi].params.clone() {
+        for (i, (n, is_mut, t)) in self.fns[fi].params.clone().into_iter().enumerate() {
             let c = self.fresh();
+            if !is_mut && self.one_cap(&t) {
+                self.from.insert(c.clone(), Via { param: Some(i), steps: vec![] });
+            }
             let ct = self.ctype(&t);
             head.push(format!("{} {}{}", ct, if is_mut { "*" } else { "" }, c));
             if n != "_" {
@@ -1728,7 +1965,7 @@ impl<'a> Gen<'a> {
                 }
                 Node::E(E { k: Ex::Call(f, _), pos }) => {
                     if let Ex::Field(b, m) = &f.k {
-                        if let (Some(n), "push" | "sort") = (root(b), &m[..]) {
+                        if let (Some(n), "push" | "sort" | "sort_by") = (root(b), &m[..]) {
                             writes.insert(n, *pos);
                             // Every place is walked as an expression too, which counts one read.
                             *reads.entry(n).or_insert(0) -= 1;
@@ -1888,6 +2125,9 @@ impl<'a> Gen<'a> {
                 let ty = op.ty.clone();
                 let v = self.val(&op);
                 let from = self.give(op);
+                if !*mutable {
+                    self.same_via(&from, &c);
+                }
                 self.put(format!("{} = {};", c, from));
                 self.decl = Some(Local { name: name.clone(), c, ty, mutable: *mutable, v });
             }
@@ -2090,14 +2330,20 @@ impl<'a> Gen<'a> {
                 self.put(format!("if (UNLIKELY(!{})) {{", r.c));
                 self.scopes.push(Scope::default());
                 let at = self.at(s.pos);
-                // Say what the two sides were, when they have a text form.
-                if [&x.ty, &y.ty].iter().all(|t| matches!(t, Int | Float | Bool | Str)) {
-                    let (x, y) = (self.text(x, a.pos)?, self.text(y, b.pos)?);
-                    let (head, op) = (self.literal(if proved { b"the prover was wrong: " } else { b"assertion failed: " }), self.literal(format!(" {} ", op).as_bytes()));
-                    self.put(format!("trap_str({}, str_join(4, (Str *[]){{ {}, {}, {}, {} }}));", at, head, x.c, op, y.c));
-                } else {
-                    self.put(format!("trap({}, \"assertion failed\");", at));
+                // Say what the two sides were. What can be compared holds no secret.
+                let (mut sides, op) = (vec![], self.literal(format!(" {} ", op).as_bytes()));
+                for (x, pos) in [(x, a.pos), (y, b.pos)] {
+                    sides.push(if matches!(x.ty, Int | Float | Bool | Str) {
+                        self.text(x, pos)?.c
+                    } else {
+                        let all = self.shown(&x.ty, &x.c);
+                        let c = self.fresh();
+                        self.put(format!("Str *{}; {{ Str *out = str_alloc(0); {} {0} = say_end(out); }}", c, all));
+                        c
+                    });
                 }
+                let head = self.literal(if proved { b"the prover was wrong: " } else { b"assertion failed: " });
+                self.put(format!("trap_str({}, str_join(4, (Str *[]){{ {}, {}, {}, {} }}));", at, head, sides[0], op, sides[1]));
                 self.close(true);
             }
             Sk::Assert(e) => {
@@ -2136,7 +2382,9 @@ impl<'a> Gen<'a> {
             if self.scopes.last().unwrap().vars.iter().any(|v| v.name == **n) {
                 self.report(pos, format!("`{}` is already declared in this block", n));
             }
+            let from = c;
             let c = self.temp(t, c);
+            self.same_via(from, &c);
             let v = v.clone().unwrap_or_else(|| self.p.fresh(Self::range(t)));
             let l = Local { name: n.to_string(), c, ty: t.clone(), mutable: false, v };
             self.scopes.last_mut().unwrap().vars.push(l);
@@ -2892,7 +3140,9 @@ impl<'a> Gen<'a> {
                 }
                 let v = Some(self.p.inside(&whole, Self::range(&t)));
                 if owned {
-                    return Ok(Op { v, ..self.made(t, &format!("{}.v", c)) });
+                    let new = self.made(t, &format!("{}.v", c));
+                    self.same_via(&c, &new.c);
+                    return Ok(Op { v, ..new });
                 }
                 Ok(Op { c: format!("{}.v", c), ty: t, owned: false, stable: op.stable, v })
             }
@@ -2957,6 +3207,7 @@ impl<'a> Gen<'a> {
                 let v = match other {
                     // The left side was there, or this point is not reached.
                     None => {
+                        self.same_via(&a_c, &out);
                         self.p.assume(has);
                         inside
                     }
@@ -3328,11 +3579,17 @@ impl<'a> Gen<'a> {
                         None => fail(pos, "`old(x)` is the value of a `mut` parameter before the call; it only works in an `ensures`, `invariant` or `prove`"),
                     };
                 }
+                // For std/sha256 alone, where a public text gives a public hash.
+                if n == "public" && self.mods[self.module].builtin {
+                    self.arity(n, args, 1, pos)?;
+                    let op = self.expr(&args[0].e, None)?;
+                    return Ok(Op { ty: bare(&op.ty).clone(), ..op });
+                }
                 if BUILTINS.contains(&&n[..]) {
                     self.no_names(args)?;
                     return self.builtin(n, args, want, pos);
                 }
-                let http = if n == "Response" { self.http() } else { None };
+                let http = if matches!(&n[..], "Response" | "Request") { self.http() } else { None };
                 match self.names[self.module].get(n).or_else(|| http.and_then(|m| self.names[m].get(n))) {
                     Some(s) => s.clone(),
                     None => return fail(pos, format!("unknown function `{}`{}", n, self.suggest(n))),
@@ -3393,6 +3650,10 @@ impl<'a> Gen<'a> {
     fn invoke(&mut self, i: usize, first: Option<Op>, args: &[Arg], mut_ok: bool, pos: Pos) -> R<Op> {
         let d = &self.fns[i];
         let (name, params, ret) = (d.name.clone(), d.params.clone(), d.ret.clone());
+        if !self.in_test && Some(d.module) == self.http() && matches!(&name[..], "reply" | "sent") {
+            return fail(pos, format!("`{}` only works directly inside a `test`", name));
+        }
+        let received = first.is_some();
         let skip = first.is_some() as usize;
         self.arity(&name, args, params.len() - skip, pos)?;
         if self.contract > 0 {
@@ -3458,6 +3719,15 @@ impl<'a> Gen<'a> {
         for e in self.fns[i].requires.clone() {
             self.beside(i, vars.clone(), |g| g.clause(&e, pos, &format!("this call breaks a `requires` of `{}`", name)))?;
         }
+        if !self.in_test && !received {
+            for (n, (_, _, t)) in params.iter().enumerate() {
+                if !self.has_cap(t) {
+                    continue;
+                }
+                let via = if self.one_cap(t) { self.via(&cs[n]) } else { None };
+                self.passes.push(Pass { pos, from: self.current, to: i, param: n, via: via.unwrap_or(Via { param: None, steps: vec![] }) });
+            }
+        }
         let c = format!("f{}({})", i, cs.join(", "));
         // Without capabilities or `mut`, the same arguments always give the same result.
         let pure = places.is_empty() && !params.iter().any(|p| self.has_cap(&p.2)) && !self.has_cap(&ret);
@@ -3494,15 +3764,28 @@ impl<'a> Gen<'a> {
         Ok(Op { v: Some(result), ..self.made(ret, &c) })
     }
 
+    /// A capability, or an optional or result of one.
+    fn one_cap(&self, t: &Ty) -> bool {
+        match t {
+            Ty::Cap(_) => true,
+            Opt(t) | Res(t) => self.one_cap(t),
+            _ => false,
+        }
+    }
     /// Whether a value of this type could hold a capability.
     fn has_cap(&self, t: &Ty) -> bool {
-        let (mut left, mut seen) = (vec![t.clone()], HashSet::new());
+        !self.caps_in(t).is_empty()
+    }
+    fn caps_in(&self, t: &Ty) -> BTreeSet<Cap> {
+        let (mut left, mut seen, mut out) = (vec![t.clone()], HashSet::new(), BTreeSet::new());
         while let Some(t) = left.pop() {
             if !seen.insert(t.clone()) {
                 continue;
             }
             match t {
-                Ty::Cap(_) => return true,
+                Ty::Cap(c) => {
+                    out.insert(c);
+                }
                 Arr(t) | Opt(t) | Res(t) | Secret(t) => left.push(*t),
                 Map(k, v) => left.extend([*k, *v]),
                 Struct(i) => left.extend(self.structs[i].fields.iter().map(|f| f.1.clone())),
@@ -3510,7 +3793,7 @@ impl<'a> Gen<'a> {
                 _ => {}
             }
         }
-        false
+        out
     }
 
     fn misplaced<X>(&self, pos: Pos) -> R<X> {
@@ -3641,6 +3924,7 @@ impl<'a> Gen<'a> {
         let v = Some(self.p.optional(Some(v)));
         let c = self.give(op);
         let made = if n == "some" { self.made(Opt(t), &format!("{{ 1, {} }}", c)) } else { self.made(Res(t), &format!("{{ 0, {} }}", c)) };
+        self.same_via(&c, &made.c);
         Op { v, ..made }
     }
 
@@ -3669,9 +3953,9 @@ impl<'a> Gen<'a> {
     fn method(&mut self, b: &E, n: &str, args: &[Arg], pos: Pos) -> R<Op> {
         let mut_ok = std::mem::take(&mut self.mut_ok);
         // Methods that change their receiver.
-        if matches!(n, "push" | "pop" | "sort" | "remove") {
+        if matches!(n, "push" | "pop" | "sort" | "sort_by" | "remove") {
             let t = self.peek_type(b);
-            if matches!((&t, n), (Some(Arr(_)), "push" | "pop" | "sort") | (Some(Map(..)), "remove")) {
+            if matches!((&t, n), (Some(Arr(_)), "push" | "pop" | "sort" | "sort_by") | (Some(Map(..)), "remove")) {
                 if !mut_ok {
                     return self.misplaced(pos);
                 }
@@ -3686,15 +3970,19 @@ impl<'a> Gen<'a> {
             Ty::Cap(c) => cap_methods(*c),
             Str => "len find contains starts_with ends_with split replace trim lower upper pad_left pad_right",
             Secret(t) if **t == Str => "len",
-            Arr(t) if **t == Str => "len push pop sort join",
-            Arr(_) => "len push pop sort",
+            Arr(t) if **t == Str => "len push pop sort sort_by join",
+            Arr(_) => "len push pop sort sort_by",
             Map(..) => "len has keys remove",
             Bad => return fail(pos, ""),
             _ => "",
         };
         // `raw` is for std/http alone.
-        let raw = n == "raw" && recv.ty == Ty::Cap(Cap::Net) && self.mods[self.module].builtin;
-        if !raw && !list.split(' ').any(|m| m == n) {
+        let raw = n.starts_with("raw") && recv.ty == Ty::Cap(Cap::Net) && self.mods[self.module].builtin;
+        let for_tests = matches!((&recv.ty, n), (Ty::Cap(Cap::Net), "reply" | "sent") | (Ty::Cap(Cap::Console), "printed"));
+        if for_tests && !self.in_test {
+            return fail(pos, format!("`{}` only works directly inside a `test`", n));
+        }
+        if !raw && !for_tests && !list.split(' ').any(|m| m == n) {
             let hint = match n {
                 "length" | "size" | "count" => "; use `len()`".to_string(),
                 "append" | "add" if matches!(recv.ty, Arr(_)) => "; use `push(v)`".to_string(),
@@ -3709,14 +3997,14 @@ impl<'a> Gen<'a> {
             return fail(pos, format!("`{}` has no method `{}`{}", self.show(&recv.ty), n, hint));
         }
         if let Ty::Cap(c) = recv.ty {
-            if c == Cap::Net && matches!(n, "get" | "send") {
+            if c == Cap::Net && matches!(n, "get" | "send" | "reply" | "sent") {
                 // Written in Sotto, in std/http.
                 if self.contract > 0 {
                     return fail(pos, "a contract cannot use a capability");
                 }
                 self.no_names(args)?;
                 if !self.in_test {
-                    self.uses.push((pos, format!("Net.{}", n)));
+                    self.uses.push(Use { pos, call: format!("Net.{}", n), value: None });
                 }
                 return match self.http().and_then(|m| self.names[m].get(n).cloned()) {
                     Some(Sym::Fn(i)) => self.invoke(i, Some(recv), args, false, pos),
@@ -3731,7 +4019,7 @@ impl<'a> Gen<'a> {
             (Str, "pad_left" | "pad_right") => vec![Int],
             (Str, _) | (_, "join") => vec![Str],
             (Map(k, _), "has") => vec![(**k).clone()],
-            // `push`, `pop`, `sort` or `remove` on something that is not a variable.
+            // `push`, `pop`, `sort`, `sort_by` or `remove` on something that is not a variable.
             _ => return fail(pos, format!("`{}` changes its target, so it must be a `var` or part of one", n)),
         };
         let a = self.args(n, args, &types, pos)?;
@@ -3794,7 +4082,7 @@ impl<'a> Gen<'a> {
     fn mutator(&mut self, b: &E, t: Ty, n: &str, args: &[Arg], pos: Pos) -> R<Op> {
         let nothing = Op { c: String::new(), ty: Void, owned: false, stable: true, v: None };
         let id = self.id(&t);
-        self.arity(n, args, matches!(n, "push" | "remove") as usize, pos)?;
+        self.arity(n, args, matches!(n, "push" | "remove" | "sort_by") as usize, pos)?;
         match t {
             Arr(t) if n == "push" => {
                 let v = self.expect(&args[0].e, &t)?;
@@ -3822,12 +4110,10 @@ impl<'a> Gen<'a> {
                 Ok(Op { v, ..self.held(ty, out) })
             }
             Arr(t) => {
-                let f = match *t {
-                    Int => "cmp_int",
-                    Float => "cmp_float",
-                    Str => "cmp_str",
-                    Secret(_) => return fail(pos, "sorting secrets would reveal their order"),
-                    t => return fail(pos, format!("`sort` works on arrays of `int`, `float` or `str`, not `{}`", self.show(&t))),
+                let call = if n == "sort_by" {
+                    format!("{}_sort_by({{}}, f{})", id, self.order(&t, &args[0].e)?)
+                } else {
+                    format!("qsort({{}}->d, {{}}->len, sizeof {{}}->d[0], {})", self.natural_order(&t, pos)?)
                 };
                 let (c, t, at) = self.place(b)?;
                 let old = self.held_at(b, &at).unwrap_or_default();
@@ -3835,7 +4121,7 @@ impl<'a> Gen<'a> {
                 let n = self.p.len(&old, max);
                 let new = self.p.sized(n);
                 self.now_holds(b, &at, new);
-                self.put(format!("{0} = {1}_unique({0}); qsort({0}->d, {0}->len, sizeof {0}->d[0], {2});", c, id, f));
+                self.put(format!("{0} = {1}_unique({0}); {2};", c, id, call.replace("{}", &c)));
                 Ok(nothing)
             }
             Map(k, v) => {
@@ -3852,12 +4138,48 @@ impl<'a> Gen<'a> {
         }
     }
 
+    fn natural_order(&self, t: &Ty, pos: Pos) -> R<&'static str> {
+        match t {
+            Int => Ok("cmp_int"),
+            Float => Ok("cmp_float"),
+            Str => Ok("cmp_str"),
+            Secret(_) => fail(pos, "sorting secrets would reveal their order"),
+            t => fail(pos, format!("`sort` works on arrays of `int`, `float` or `str`, not `{}`; use `sort_by`", self.show(t))),
+        }
+    }
+    /// The function that `xs.sort_by(f)` names. It gets no capability, so it can only answer.
+    fn order(&self, t: &Ty, f: &E) -> R<usize> {
+        let sym = match &f.k {
+            Ex::Var(n) if self.local(n).is_none() => self.names[self.module].get(n),
+            Ex::Field(b, n) => match self.space(b) {
+                Some(Space::Module(m)) => self.names[m].get(n),
+                _ => None,
+            },
+            _ => None,
+        };
+        let shown = self.show(t);
+        if self.has_cap(t) {
+            return fail(f.pos, format!("`sort_by` does not work on `{}`, which holds a capability", shown));
+        }
+        if let Some(Sym::Fn(i)) = sym {
+            let d = &self.fns[*i];
+            if !d.requires.is_empty() {
+                return fail(f.pos, format!("`{}` has a `requires`, which `sort_by` cannot keep", d.name));
+            }
+            if d.ret == Bool && d.params.len() == 2 && d.params.iter().all(|p| !p.1 && p.2 == *t) {
+                return Ok(*i);
+            }
+        }
+        fail(f.pos, format!("`sort_by` needs the name of a function like `fn before(a: {0}, b: {0}) -> bool`", shown))
+    }
+
     fn capability(&mut self, cap: Cap, r: String, n: &str, args: &[Arg], pos: Pos) -> R<Op> {
         if self.contract > 0 {
             return fail(pos, "a contract cannot use a capability");
         }
-        if !self.in_test && n != "raw" {
-            self.uses.push((pos, format!("{:?}.{}", cap, n)));
+        let used = self.uses.len();
+        if !self.in_test && !n.starts_with("raw") {
+            self.uses.push(Use { pos, call: format!("{:?}.{}", cap, n), value: None });
         }
         let nothing = Op { c: String::new(), ty: Void, owned: false, stable: true, v: None };
         if cap == Cap::Declassify {
@@ -3869,25 +4191,38 @@ impl<'a> Gen<'a> {
             };
         }
         let types = match n {
-            "print" | "error" | "read" | "read_secret" | "remove" | "make_dir" | "exists" | "list" | "only" | "get" | "secret"
+            "print" | "error" | "read" | "read_secret" | "remove" | "make_dir" | "remove_dir" | "exists" | "is_file" | "is_dir" | "is_link"
+            | "size" | "modified" | "list" | "only" | "get" | "secret"
                 if cap != Cap::Console || n != "read_secret" =>
             {
                 vec![Str]
             }
             "write" if cap == Cap::Console => vec![Str],
-            "write" | "append" => vec![Str, Str],
+            "write" | "append" | "rename" => vec![Str, Str],
             "int" => vec![Int, Int],
             "with_header" => vec![Str, sec(Str), Ty::Cap(Cap::Declassify)],
             "raw" => vec![Str, Str, Arr(Box::new(Str)), Str, Bool],
+            "raw_reply" => vec![Arr(Box::new(Str))],
             "bytes" | "sleep" => vec![Int],
             _ => vec![],
         };
         let a = self.args(n, args, &types, pos)?;
+        if matches!(n, "only" | "readonly" | "with_header") {
+            let value = a.first().map(|c| self.quoted(c));
+            let mut via = self.via(&r).unwrap_or(Via { param: None, steps: vec![] });
+            via.steps.push(value.iter().fold(n.to_string(), |n, v| n + " " + v));
+            if let Some(u) = self.uses.get_mut(used) {
+                u.value = value;
+            }
+            let op = self.narrowed(cap, &r, n, &a)?;
+            self.from.insert(op.c.clone(), via);
+            return Ok(op);
+        }
         let mut all = vec![r.clone()];
         all.extend(a.iter().cloned());
-        let files = Ty::Cap(Cap::Files);
         let strs = Arr(Box::new(Str));
         match (cap, n) {
+            (Cap::Console, "printed") => return Ok(self.made(Str, "io_seen ? str_new(io_seen->d, io_seen->len) : str_alloc(0)")),
             (Cap::Console, "print") => self.put(format!("io_out({}, 1);", a[0])),
             (Cap::Console, "write") => self.put(format!("io_out({}, 0);", a[0])),
             (Cap::Console, "error") => self.put(format!("io_err({});", a[0])),
@@ -3899,15 +4234,23 @@ impl<'a> Gen<'a> {
             (Cap::Files, "append") => return self.out_res("fs_write", Void, &[all, vec!["1".into()]].concat()),
             (Cap::Files, "remove") => return self.out_res("fs_remove", Void, &all),
             (Cap::Files, "make_dir") => return self.out_res("fs_make_dir", Void, &all),
-            (Cap::Files, "exists") => {
-                let c = self.temp(&Bool, &format!("fs_exists({}, {})", r, a[0]));
+            (Cap::Files, "remove_dir") => return self.out_res("fs_remove_dir", Void, &all),
+            (Cap::Files, "rename") => return self.out_res("fs_rename", Void, &all),
+            (Cap::Files, "size") => return self.out_res("fs_size", Int, &all),
+            (Cap::Files, "modified") => return self.out_res("fs_modified", Int, &all),
+            (Cap::Files, "exists" | "is_file" | "is_dir" | "is_link") => {
+                let c = match n {
+                    "exists" => format!("fs_exists({}, {})", r, a[0]),
+                    "is_file" => format!("fs_is({}, {}, S_IFREG)", r, a[0]),
+                    "is_dir" => format!("fs_is({}, {}, S_IFDIR)", r, a[0]),
+                    _ => format!("fs_is({}, {}, S_IFLNK)", r, a[0]),
+                };
+                let c = self.temp(&Bool, &c);
                 return Ok(Op { c, ty: Bool, owned: false, stable: true, v: None });
             }
             (Cap::Files, "list") => return self.out_res("fs_list", strs, &all),
-            (Cap::Files, "only") => return self.out_res("fs_only", files, &all),
-            (Cap::Files, "readonly") => return Ok(self.made(files, &format!("fs_readonly({})", r))),
-            (Cap::Net, "only") => return self.out_res("net_only", Ty::Cap(Cap::Net), &all),
-            (Cap::Net, "with_header") => return self.out_res("net_with_header", Ty::Cap(Cap::Net), &all[..3]),
+            (Cap::Net, "raw_reply") => self.put(format!("net_reply({}, {});", r, a[0])),
+            (Cap::Net, "raw_sent") => return Ok(self.made(strs, &format!("net_sent({})", r))),
             (Cap::Net, _) => return self.out_res("net_raw", strs, &all),
             (Cap::Env, "args") => return Ok(self.made(strs, "env_args()")),
             (Cap::Env, "get") => return self.out_opt("env_get", Str, &a),
@@ -3932,10 +4275,25 @@ impl<'a> Gen<'a> {
     }
 }
 
+impl<'a> Gen<'a> {
+    /// A capability made from another that can do less.
+    fn narrowed(&mut self, cap: Cap, r: &str, n: &str, a: &[String]) -> R<Op> {
+        let t = Ty::Cap(cap);
+        let mut all = vec![r.to_string()];
+        all.extend(a.iter().take(2).cloned());
+        match (cap, n) {
+            (Cap::Files, "only") => self.out_res("fs_only", t, &all),
+            (Cap::Files, _) => Ok(self.made(t, &format!("fs_readonly({})", r))),
+            (_, "only") => self.out_res("net_only", t, &all),
+            _ => self.out_res("net_with_header", t, &all),
+        }
+    }
+}
+
 pub fn cap_methods(c: Cap) -> &'static str {
     match c {
         Cap::Console => "print write error read_line read_secret",
-        Cap::Files => "read read_secret write append remove make_dir exists list only readonly",
+        Cap::Files => "read read_secret write append rename remove make_dir remove_dir exists is_file is_dir is_link size modified list only readonly",
         Cap::Net => "get send only with_header",
         Cap::Env => "args get secret",
         Cap::Clock => "now ticks sleep",
@@ -4037,7 +4395,7 @@ fn changes(n: &Node) -> Vec<String> {
         Node::E(E { k: Ex::Call(f, args), .. }) => {
             let mut all: Vec<&E> = args.iter().filter(|a| a.is_mut).map(|a| &a.e).collect();
             if let Ex::Field(b, m) = &f.k {
-                if matches!(&m[..], "push" | "pop" | "sort" | "remove") {
+                if matches!(&m[..], "push" | "pop" | "sort" | "sort_by" | "remove") {
                     all.push(b);
                 }
             }

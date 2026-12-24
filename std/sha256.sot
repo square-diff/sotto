@@ -88,6 +88,11 @@ fn sha256(data: secret str) -> secret str {
   return out
 }
 
+// The hash of public text in lowercase hex. It is public too, and a secret does not fit here.
+fn hash(text: str) -> str {
+  return public(hex(sha256(text)))
+}
+
 fn hmac(key: secret str, data: secret str) -> secret str {
   var block = key
   if block.len() > 64 {
@@ -121,6 +126,10 @@ fn hex(data: secret str) -> secret str {
 
 test "sha256 of the empty string" (d: Declassify) {
   assert d.reveal(hex(sha256(""))) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}
+
+test "the hash of public text needs no Declassify" {
+  assert hash("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 }
 
 test "sha256 of abc" (d: Declassify) {

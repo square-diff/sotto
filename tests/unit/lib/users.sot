@@ -1,0 +1,27 @@
+use "std/http" as http
+
+fn name_of(net: Net, id: int) -> str! {
+  let r = net.get("https://a.example/users/{id}")?
+  if r.status != 200 { return err("status {r.status}") }
+  return ok(r.body)
+}
+
+fn first_answer(net: Net, clock: Clock, tries: int) -> str! {
+  var last = "never tried"
+  for i in 0..tries {
+    match net.get("https://a.example/x") {
+      ok(r) => return ok(r.body)
+      err(e) => last = e
+    }
+    clock.sleep(1000 * (i + 1))
+  }
+  return err(last)
+}
+
+test "tests of a module run too" (net: Net) {
+  net.reply(ok(Response(status: 404, headers: [:], body: "")))
+  match name_of(net, 7) {
+    ok(_) => panic("404 is not a name")
+    err(e) => assert e == "status 404"
+  }
+}

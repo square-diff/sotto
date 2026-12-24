@@ -31,6 +31,114 @@ assert json.loads(run("audit", "--json", "read.sot")[1])["capabilities"] == ["Co
 write("t.sot", 'test "good" { assert 1 == 1 }\ntest "bad" { assert 1 == 2 }\n')
 code, out, _ = run("test", "--json", "t.sot")
 assert code == 1 and [t["ok"] for t in json.loads(out)["tests"]] == [True, False]
+
+# ---- tests get a world of their own
+os.environ["TMPDIR"] = os.path.realpath(tempfile.mkdtemp())
+write("in/mod.sot", 'test "inner" (fs: Files) {\n  fs.write("f", "x") ?? panic("w")\n  assert (fs.list(".") ?? []) == ["f"]\n}\n')
+write("outer.sot", '''use "in/mod.sot" as mod
+use "std/sha256" as sha
+test "no reply" (net: Net) { let _ = net.get("https://a.example/") }
+test "last" (fs: Files) { assert !fs.exists("f") }
+test "deep link" (io: Console) { io.error("said") }
+''')
+code, out, _ = run("test", "outer.sot")
+assert code == 1 and out == '''FAIL no reply
+     trap: Net: GET "https://a.example/": this test has no reply left for this; give one first with `net.reply(...)`
+ok   last
+ok   deep link
+ok   in/mod.sot: inner
+3 passed, 1 failed
+''', out
+rows = json.loads(run("test", "--json", "outer.sot")[1])["tests"]
+assert [(t["file"], t["name"], t["ok"]) for t in rows][-1] == ("in/mod.sot", "inner", True), rows
+# `--allow Files=dir` is for programs; a test still gets its own directory.
+assert run("test", "--allow", "Files=in", "in/mod.sot")[0] == 0 and not os.path.exists("in/f")
+assert os.listdir(os.environ["TMPDIR"]) == [], os.listdir(os.environ["TMPDIR"])
+
+# ---- links, which a confined `Files` never follows
+os.symlink("../../a.txt", "in/side/out"); os.symlink("a.txt", "in/near"); os.symlink("..", "in/up"); os.symlink("side", "in/also")
+write("links.sot", '''fn say(io: Console, r: void!) { match r { ok => io.print("ok") err(e) => io.print(e) } }
+fn main(io: Console, fs: Files) -> void! {
+  for p in ["near", "side/out", "up", "also"] { io.print("{fs.exists(p)} {fs.is_file(p)} {fs.is_dir(p)} {fs.is_link(p)} {fs.size(p) ?? -1} {fs.modified(p) ?? -1}") }
+  say(io, fs.rename("up/a.txt", "stolen"))
+  say(io, fs.rename("a.txt", "up/given"))
+  say(io, fs.rename("near", "moved"))
+  say(io, fs.remove_dir("up"))
+  say(io, fs.remove_dir("also"))
+  fs.write("new", "new")?
+  say(io, fs.rename("new", "side/out"))
+  io.print("{fs.is_link("side/out")} {fs.read("side/out")?}")
+  return ok()
+}
+''')
+code, out, err = run("run", "--allow", "Console,Files=in", "links.sot")
+lines = out.split("\n")
+assert lines[:4] == ["false false false true -1 -1"] * 4, out
+assert all(l.startswith("rename") and ("Not a directory" in l or "symbolic" in l or "links" in l) for l in lines[4:7]), out
+assert "Not a directory" in lines[7] and "Not a directory" in lines[8] and lines[9:11] == ["ok", "false new"], out
+assert open("a.txt").read() == "outside" and open("in/a.txt").read() == "inside" and not os.path.exists("given")
+os.chdir("in")
+code, out, _ = run("run", "../links.sot")
+os.chdir("..")
+assert out.startswith("true true false true 6 "), out
+
+# ---- what modules are given
+write("in/helper.sot", '''use "std/http" as http
+struct Kit { net: Net, n: int }
+fn fetch(net: Net) -> int { return (http.get(net, "https://a.example/") ?? return 0).status }
+fn use_kit(k: Kit) -> int { return k.n }
+fn use_files(fs: Files, io: Console) -> bool { return fs.exists("x") }
+fn change(net: mut Net) { net = net.only("c.example") ?? return }
+fn log(io: Console) { io.print("x") }
+fn maybe(net: Net!) { }
+''')
+def audit(body, extra=""):
+    write("audit.sot", 'use "in/helper.sot" as h\nconst HOST = "const.example"\n%s\nfn main(io: Console, net: Net, fs: Files, env: Env, d: Declassify) -> void! {\n%s\n  return ok()\n}\n' % (extra, body))
+    code, out, err = run("audit", "audit.sot")
+    assert code == 0, err
+    at = json.loads(run("audit", "--json", "audit.sot")[1])
+    assert at["ok"] and all(g["line"] > 0 for g in at["given"])
+    return [l.strip().replace("in/helper.sot ", "") for l in out.split("given to other modules:")[1].split("used:")[0].strip().split("\n") if not l.strip().startswith("std/")]
+def fetch(value, **kw):
+    return audit("  let _ = h.fetch(%s)" % value, **kw)
+def says(limits): return ["fetch(net) gets Net, %s, from audit.sot" % limits]
+assert fetch("net") == says("in full")
+assert fetch('net.only("a.example")?') == says('only "a.example"')
+assert fetch("net.only(HOST)?") == says('only "const.example"')
+assert fetch('net.only(env.get("H") ?? "x")?') == says("only (decided at run time)")
+assert fetch('net.only("a\\n\\xE2\\x80\\xAEb")?') == says('only "a\\n\\xe2\\x80\\xaeb"')
+assert fetch('net.only("a.example")?.with_header("key", "v", d)?') == says('only "a.example", with_header "key"')
+assert fetch('net.only("a.example") ?? panic("x")') == says('only "a.example"')
+# What it cannot follow, it does not call narrow.
+for body in ['  var n = net.only("a.example")?\n  if fs.exists("x") { n = net }\n  let _ = h.fetch(n)',
+             '  let n = if fs.exists("x") { net } else { net.only("a.example")? }\n  let _ = h.fetch(n)',
+             '  let n = net.only("a.example") ?? net\n  let _ = h.fetch(n)',
+             '  let all = [net.only("a.example")?, net]\n  let _ = h.fetch(all[1])',
+             '  for n in [net] { let _ = h.fetch(n) }',
+             '  let k = h.Kit(net: net, n: 1)\n  let _ = h.fetch(k.net)']:
+    assert audit(body) == says("limits not known"), body
+assert audit("  let _ = h.use_kit(h.Kit(net: net, n: 1))") == ["use_kit(k) gets Kit with Net inside, limits not known, from audit.sot"]
+assert audit("  var n = net\n  h.change(mut n)\n  let _ = n") == ["change(net) gets Net, limits not known, from audit.sot"]
+assert audit('  let _ = h.use_files(fs.only("data")?.readonly(), io)') == [
+    'use_files(fs) gets Files, only "data", readonly, from audit.sot', "use_files(io) gets Console, from audit.sot"]
+# Through functions of the same module, for every way to call them.
+assert audit('  go(net.only("a.example")?)', extra="fn go(n: Net) { let _ = h.fetch(n) }") == says('only "a.example"')
+assert audit('  go(net.only("a.example")?)\n  go(net)', extra="fn go(n: Net) { let _ = h.fetch(n) }") == says('in full; or only "a.example"')
+assert audit("", extra="fn go(n: Net) { let _ = h.fetch(n) }") == says("not reached from `main`")
+assert audit("  go(net, [net])", extra="fn go(n: Net, all: [Net]) {\n  for m in all { go(m, []) }\n  let _ = h.fetch(n)\n}") == says("in full; or limits not known")
+deep = "fn go(f: Files, io: Console, n: int) {\n  let _ = h.use_files(f, io)\n  if n > 0 { go(f.only(\"d\") ?? return, io, n - 1) }\n}"
+assert audit("  go(fs, io, 3)", extra=deep)[0] == "use_files(fs) gets Files, limits not known, too many ways to follow, from audit.sot"
+assert audit('  match net.only("a.example") { ok(n) => { let _ = h.fetch(n) } err(_) => { } }') == says('only "a.example"')
+assert audit('  h.maybe(net.only("a.example"))') == ['maybe(net) gets Net!, only "a.example", from audit.sot']
+assert audit("") == []
+assert "given to other modules: none" in run("audit", "read.sot")[1]
+# A test passes nothing to the program.
+assert audit("", extra='test "t" (net: Net) { let _ = h.fetch(net) }') == []
+# Moving code changes nothing that is given.
+one, two = audit("  h.log(io)\n  let _ = h.fetch(net)"), audit("\n\n  let _ = h.fetch(net)\n  h.log(io)\n  h.log(io)")
+assert one == two and len(one) == 2, (one, two)
+assert '  Net.only "a.example"               audit.sot:5:14' in (audit('  let n = net.only("a.example")?\n  let _ = n'), run("audit", "audit.sot")[1])[1]
+
 write("code.sot", "fn main() -> int { return 7 }\n")
 assert run("run", "code.sot")[0] == 7
 

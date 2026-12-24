@@ -1,0 +1,2 @@
+// error: must be a different capability
+test "x" (n: int) { assert n == 0 }

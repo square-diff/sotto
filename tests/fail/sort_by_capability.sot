@@ -1,0 +1,10 @@
+// error: which holds a capability
+struct Tool { net: Net, n: int }
+fn before(a: Tool, b: Tool) -> bool {
+  let _ = a.net.get("https://a.example/")
+  return a.n < b.n
+}
+fn main(net: Net) {
+  var xs = [Tool(net: net, n: 1)]
+  xs.sort_by(before)
+}

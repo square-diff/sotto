@@ -1,0 +1,72 @@
+use "lib/users.sot" as users
+use "std/http" as http
+
+fn page(status: int, body: str) -> Response! {
+  return ok(Response(status: status, headers: [:], body: body))
+}
+
+test "a reply, and what was sent" (net: Net) {
+  net.reply(page(200, "Ada"))
+  assert (users.name_of(net, 7) ?? "") == "Ada"
+  assert net.sent() == [Request(method: "GET", url: "https://a.example/users/7", headers: [:], body: "")]
+}
+
+test "body and headers are seen, names in lower case" (net: Net, d: Declassify) {
+  let api = (net.only("a.example") ?? panic("only")).with_header("X-Key", "k{1}", d) ?? panic("with_header")
+  net.reply(page(201, "made"))
+  net.reply(page(200, "not in a HEAD"))
+  let r = api.send("POST", "https://a.example/new", ["Content-Type": "text/plain"], "text") ?? panic("send")
+  assert r == Response(status: 201, headers: [:], body: "made")
+  let h = api.send("HEAD", "https://a.example/", [:], "") ?? panic("send")
+  assert h.body == ""
+  let sent = net.sent()
+  assert sent.len() == 2
+  assert sent[0].body == "text"
+  assert sent[0].headers == ["content-type": "text/plain", "x-key": "k1"]
+  assert sent[1].headers == ["x-key": "k1"]
+}
+
+test "failures, retries, and a clock that does not wait" (net: Net, clock: Clock) {
+  net.reply(err("no route"))
+  net.reply(err("timeout"))
+  net.reply(page(200, "at last"))
+  let start = clock.now()
+  let ticks = clock.ticks()
+  assert (users.first_answer(net, clock, 3) ?? "") == "at last"
+  assert clock.now() - start == 3000
+  assert clock.ticks() - ticks == 3000000000
+  clock.sleep(-5)
+  clock.sleep(0x7fffffffffffffff)
+  clock.sleep(0x7fffffffffffffff)
+  assert clock.now() > start && clock.ticks() > ticks
+}
+
+test "limits hold, and what they refuse is never sent" (net: Net) {
+  let api = net.only("a.example") ?? panic("only")
+  for url in ["https://b.example/", "http://a.example/", "nonsense", "https://u:p@a.example/"] {
+    match api.get(url) { ok(_) => panic(url) err(_) => { } }
+  }
+  match net.get("http://plain.example/") { ok(_) => panic("http") err(_) => { } }
+  match net.send("GET", "https://a.example/", ["host": "x"], "") { ok(_) => panic("host") err(_) => { } }
+  match net.only("http://b.example/page") { ok(_) => panic("page") err(_) => { } }
+  assert net.sent() == []
+}
+
+test "redirects" (net: Net) {
+  let api = net.only("a.example") ?? panic("only")
+  net.reply(ok(Response(status: 302, headers: ["Location": "../two?x=1"], body: "moved")))
+  net.reply(page(200, "here"))
+  net.reply(ok(Response(status: 302, headers: ["location": "https://b.example/"], body: "")))
+  net.reply(ok(Response(status: 302, headers: ["location": "/three"], body: "")))
+  assert (api.get("https://a.example/a/one") ?? panic("get")).body == "here"
+  match api.get("https://a.example/away") { ok(_) => panic("left the host") err(e) => assert e.contains("does not allow") }
+  assert (api.send("GET", "https://a.example/no", [:], "") ?? panic("send")).status == 302
+  var urls: [str] = []
+  for r in net.sent() { urls.push(r.url) }
+  assert urls == ["https://a.example/a/one", "https://a.example/two?x=1", "https://a.example/away", "https://a.example/no"]
+}
+
+test "http.reply is the same" (net: Net) {
+  http.reply(net, page(200, "x"))
+  assert http.sent(net).len() == 0
+}

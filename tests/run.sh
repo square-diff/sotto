@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs every test program, eight at a time. `tests/run.sh file.sot ...` runs only those.
-# SAN=1 builds the good ones with address and undefined-behaviour checks.
+# SAN=1 builds those in tests/ok and tests/unit with address and undefined-behaviour checks.
 # DOUBT=1 keeps the checks that were proved, so a mistake by the prover fails the test.
 root=$(cd "$(dirname "$0")/.." && pwd) || exit 1
 cd "$root" || exit 1
@@ -9,13 +9,16 @@ D=${DOUBT:+--doubt}
 if [ "$1" != --one ]; then
   all=
   [ $# -gt 0 ] || all=1
-  [ -z "$all" ] || set -- tests/ok/*.sot tests/fail/*.sot tests/trap/*.sot std/json.sot std/sha256.sot examples/*.sot
+  [ -z "$all" ] || set -- tests/ok/*.sot tests/unit/*.sot tests/fail/*.sot tests/trap/*.sot std/json.sot std/sha256.sot examples/*.sot
   out=$(printf '%s\n' "$@" | xargs -P 8 -n 1 "$root/tests/run.sh" --one)
   [ -z "$out" ] || echo "$out"
   bad=$(echo "$out" | grep -c '^FAIL')
   echo "$(($# - bad)) of $# passed"
-  [ -z "$all" ] || python3 tests/cli.py || bad=1
-  [ -z "$all" ] || python3 tests/net.py || bad=1
+  if [ -n "$all" ]; then
+    python3 tests/net.py &
+    python3 tests/cli.py || bad=1
+    wait $! || bad=1
+  fi
   [ "$bad" = 0 ]
   exit
 fi
@@ -51,6 +54,19 @@ tests/trap/*)
   code=$?
   [ $code = 101 ] || fail "exit $code, wanted 101: $(head -2 "$T/err")"
   grep -qi "^trap:.*$want" "$T/err" || fail "expected \"$want\", got: $(head -2 "$T/err")"
+  ;;
+tests/unit/*)
+  if [ -n "$SAN" ]; then
+    # A compiler that adds the checks, for `sotto test` to find first.
+    cat >"$T/cc" <<'END'
+#!/bin/sh
+sed 's/^  sandbox_init(/  if (0) sandbox_init(/' |
+  exec /usr/bin/cc "$@" -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined
+END
+    chmod +x "$T/cc"
+    PATH=$T:$PATH
+  fi
+  "$S" test $D "$f" >"$T/out" 2>&1 || fail "$(grep -v '^ok' "$T/out" | head -5)"
   ;;
 std/*) "$S" test $D "$f" >"$T/out" 2>&1 || fail "$(grep -v '^ok' "$T/out" | head -5)" ;;
 *) "$S" check "$f" 2>"$T/err" || fail "$(head -3 "$T/err")" ;;

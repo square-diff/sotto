@@ -43,15 +43,15 @@ fn main(io: Console, fs: Files, env: Env) -> void! {
 }
 
 test "area of nothing" { assert area(Shape.Empty) == 0.0 }
-test "secrets can be tested" (d: Declassify) { assert d.reveal(sha.hex("abc")).starts_with("616263") }
+test "hash" { assert sha.hash("abc").starts_with("ba7816bf") }
 ```
 
 ## Rules that differ
 
 - **No global I/O.** `main` receives capabilities as parameters (any of `Console Files Net Env
   Clock Random Declassify`, each once). Pass them on to functions that need them. Ask only for those you use.
-- An `err(msg)` that leaves `main` prints just `msg` to stderr and exits with 1. If it should begin with `error: `, write that
-  yourself: rename your `main` to `run` and use `match run(...) { ok => return ok()  err(m) => return err("error: {m}") }`.
+- An `err(msg)` that leaves `main` prints just `msg` to stderr and exits with 1. For a prefix, move the work to `run` and use
+  `match run(...) { ok => return ok()  err(m) => return err("error: {m}") }`.
 - `let` is fixed, `var` can change. There is no `let mut`. Parameters are fixed: copy to a `var`,
   or take `x: mut T` and call with `f(mut x)`.
 - Everything is a value. `var b = a` is a copy, made lazily, so it is cheap.
@@ -60,7 +60,7 @@ test "secrets can be tested" (d: Declassify) { assert d.reveal(sha.hex("abc")).s
 - Struct literal: `Item(name: "x", ...)`, all fields named. Enum value: `Shape.Rect(1.0, 2.0)`. Pattern: `Rect(w, h)`.
 - `m[k]` on a map is `V?`. Unwrap with `??`. There is no `m[k] += 1`. To change a stored value:
   `var v = m[k] ?? []`, change `v`, then `m[k] = v`.
-- `xs.push(v)`, `xs.pop()`, `xs.sort()`, `m.remove(k)` and `f(mut x)` must stand alone: a whole
+- `xs.push(v)`, `xs.pop()`, `xs.sort()`, `xs.sort_by(f)`, `m.remove(k)` and `f(mut x)` must stand alone: a whole
   statement, or the whole right side of `let`, `=`, `return` or `match` (a trailing `?` or `??` is fine), never inside a larger expression.
 - Results and other values (except from `pop` and `remove`) cannot be ignored: `f()?`, `match`, `f() ?? ...`, or `let _ = f()`.
 - `??` binds loosest of all: write `(m[k] ?? 0) + 1` and `(x ?? "") == "a"`.
@@ -76,7 +76,26 @@ test "secrets can be tested" (d: Declassify) { assert d.reveal(sha.hex("abc")).s
 - `s[i]` is a byte (`int`); compare with `'a'`. `byte(n)` makes a one-byte string.
 - `none`, `[]`, `[:]` and `err(...)` need a known type: `var xs: [int] = []`.
 - `for x in xs` goes over `xs` as it was, so pushing to `xs` inside is an error. A `var` that is changed but never read is an error too.
-- Comments are `//`. No semicolons needed. No recursion inside a struct except through an array, map or enum.
+- Comments are `//`. No semicolons needed. A struct can contain itself only through an array, map or enum.
+
+## Tests
+
+`sotto test f.sot` runs the `test` blocks of the file and of the modules it uses. A test can take capabilities, each made for it alone:
+
+```
+test "retries once, then saves" (net: Net, clock: Clock, fs: Files) {
+  net.reply(err("timeout"))                                    // one reply for each request, in this order
+  net.reply(ok(Response(status: 200, headers: [:], body: "Ada")))
+  save_name(net, clock, fs) ?? panic("failed")
+  assert net.sent()[1].url == "https://api.example.com/me"     // struct Request { method, url, headers, body }
+  assert (fs.read("name.txt") ?? "") == "Ada"
+}
+```
+
+- `Net` never connects, but keeps its rules: `only`, refused URLs, redirects (each takes a reply). A request without a reply fails the test.
+- `Files` is an empty directory, removed afterwards. `Clock` moves only by `sleep`, which does not wait. `Console` has no input;
+  `io.printed()` is what was printed so far. A test cannot take `Env`: pass the values instead.
+- `reply`, `sent` and `printed` work only directly inside a `test`, not in a function it calls.
 
 ## Contracts
 
@@ -108,22 +127,18 @@ fn partition(xs: mut [int], from: int, pivot: int) -> int    // small ones first
 }
 ```
 
-All of this is proved when compiling.
-
-- Write them in ordinary Sotto: any `bool` without capabilities, secrets, `?`, or calls to functions that have a `requires`.
-  Several lines of each are allowed. In an `ensures`, `result` is the return value and `old(x)` is a `mut` parameter before the call (also in an `invariant` or `prove`).
-- `all i in a..b: cond` is a `bool`: true for every `i` from `a` up to but not including `b`. It reaches as far right as it can, so
-  put it last or in parentheses. Say "sorted" as `all i in 0..xs.len(): all j in i..xs.len(): xs[i] <= xs[j]`. "If a then b" is `!a || b`.
-- What the compiler can prove costs nothing. The rest is checked at run time, at the cost of running it, and stops the program when broken.
-  So a proof is never required.
-- `prove x < n` is the exception: it must be proved, or the file does not compile. `assert x < n` checks at run time if need be, and
-  everything after it may rely on it. An `assert` or `requires` before a loop removes checks inside it: `requires row.len() == out.len()`.
+- All of the above is proved when compiling. Write contracts in ordinary Sotto: any `bool` without capabilities, secrets, `?`, or calls to functions that have a `requires`.
+  In an `ensures`, `result` is the return value and `old(x)` is a `mut` parameter before the call (also in an `invariant` or `prove`).
+- `all i in a..b: cond` is a `bool`: true for every `i` from `a` up to but not including `b`. Put it
+  last or in parentheses. Say "sorted" as `all i in 0..xs.len(): all j in i..xs.len(): xs[i] <= xs[j]`. "If a then b" is `!a || b`.
+- What the compiler can prove costs nothing. The rest is checked at run time and stops the program when broken, so a proof is never required.
+  Only `prove x < n` must be proved, or the file does not compile.
+- What follows an `assert x < n` may rely on it. An `assert` or `requires` before a loop removes checks inside it: `requires row.len() == out.len()`.
 - `sotto prove f.sot` lists every check that is left to run time. The prover knows `+ -`, multiplying and dividing by constants, comparisons,
-  lengths, `min max abs`, and array elements at `i` or `i + 1` that are `int`, or structs with `int` fields. It guesses loop invariants that compare two
-  numbers or lengths; write the others, `all` included. A loop forgets everything about what it changes except its invariants. It does not know floats, text or products of variables.
-- Say what a function leaves alone as well as what it changes: callers know nothing about a `mut` argument but what `ensures` says.
-- A function that only contracts call needs a test of its own: when it is wrong, every contract that uses it is.
-- Write contracts directly on fields and elements. The prover does not look inside functions that a contract calls, only at their `ensures`.
+  lengths, `min max abs`, and array elements at `i` or `i + 1` that are `int`, or structs with `int` fields. It does not know floats, text or products of variables.
+  A loop forgets everything about what it changes except its invariants. Those that compare two numbers or lengths are guessed; write the others, `all` included.
+- Callers know nothing about a `mut` argument but what `ensures` says, so say what stays the same too.
+- Write contracts directly on fields and elements: the prover sees only the `ensures` of a function that a contract calls. Test such functions on their own.
 
 ## Built in
 
@@ -133,17 +148,17 @@ byte(n) -> str abs min max sqrt floor ceil sin cos ln exp pow(a, b) select panic
 | On | Methods |
 |---|---|
 | `str` | `len()`, `find(sub) -> int?`, `contains(sub)`, `starts_with(p)`, `ends_with(p)`, `split(sep) -> [str]`, `replace(a, b)`, `trim()`, `lower()`, `upper()`, `pad_left(n)`, `pad_right(n)`, `s[a..b]`, `+` |
-| `[T]` | `len()`, `push(v)`, `pop() -> T?`, `sort()` in place for `int float str`, `join(sep)` on `[str]`, `xs[a..b]`, `[0; n]` |
+| `[T]` | `len()`, `push(v)`, `pop() -> T?`, `sort()` in place for `int float str`, `sort_by(before)` with the name of a `fn before(a: T, b: T) -> bool` (keeps the order of equals), `join(sep)` on `[str]`, `xs[a..b]`, `[0; n]` |
 | `[K: V]` | `len()`, `has(k)`, `keys() -> [K]`, `remove(k) -> V?`, insertion order; `K` is `int` or `str` |
 | `Console` | `print(s) write(s) error(s) read_line() -> str? read_secret() -> secret str?` |
-| `Files` | `read(p) -> str!`, `read_secret(p) -> secret str!`, `write(p, s)`, `append(p, s)`, `remove(p)`, `make_dir(p)` (all `void!`), `exists(p) -> bool`, `list(p) -> [str]!`, `only(dir) -> Files!`, `readonly() -> Files` |
+| `Files` | `read(p) -> str!`, `read_secret(p) -> secret str!`, `write(p, s)`, `append(p, s)`, `rename(from, to)` replacing `to` at once, `remove(p)`, `make_dir(p)`, `remove_dir(p)` if empty (all `void!`), `exists(p) is_file(p) is_dir(p) is_link(p) -> bool`, `size(p) -> int!`, `modified(p) -> int!` Unix ms, `list(p) -> [str]!`, `only(dir) -> Files!`, `readonly() -> Files` |
 | `Net` | `get(url) -> Response!`, `send(method, url, headers: [str: str], body: str) -> Response!`, `only(host) -> Net!`, `with_header(name, value: secret str, d: Declassify) -> Net!` |
 | `Env` | `args() -> [str]` (no program name), `get(name) -> str?`, `secret(name) -> secret str?` |
 | `Clock` | `now() -> int` Unix ms, `ticks() -> int` ns, `sleep(ms)` |
 | `Random` | `int(lo, hi) -> int` both included, `bytes(n) -> secret str` |
 | `Declassify` | `reveal(x)`: `secret T` to `T` |
 
-`std/sha256`: `sha256(secret str) -> secret str` (32 raw bytes), `hmac(key, data) -> secret str`, `hex(secret str) -> secret str`
+`std/sha256`: `hash(str) -> str` is the hex SHA-256 of public text. For secrets: `sha256(secret str) -> secret str` (32 raw bytes), `hmac(key, data) -> secret str`, `hex(secret str) -> secret str`
 
 ## HTTP and JSON
 
@@ -167,7 +182,7 @@ fn main(io: Console, env: Env, net: Net, d: Declassify) -> void! {
 }
 ```
 
-- `struct Response { status: int, headers: [str: str], body: str }` is known everywhere; tests can build one. Header names are in lower case.
+- `struct Response { status: int, headers: [str: str], body: str }` is known everywhere. Header names are in lower case.
 - `get` follows redirects, `send` never does: with `send("GET", url, [:], "")` you see the 3xx yourself.
 - Any status is `ok`, 404 included: check `r.status`. `err` means that no complete response came,
   for example after 5 minutes. To try again later, take a `Clock` and call `clock.sleep(1000)`.
@@ -194,6 +209,6 @@ fn check(given: secret str, want: secret str, d: Declassify) -> bool {
 
 ## Commands
 
-`sotto check f.sot` (all errors at once), `sotto run f.sot args`, `sotto test f.sot`,
-`sotto build f.sot -o out`, `sotto prove f.sot`, `sotto audit f.sot`. Before the file: `--json`, `--allow Console,Files=dir,Net=host`.
+`sotto check f.sot` (all type errors at once; a syntax error comes alone), `sotto run f.sot args`, `sotto test f.sot`,
+`sotto build f.sot -o out`, `sotto prove f.sot`, `sotto audit f.sot` (what each module is given, and every use). Before the file: `--json`, `--allow Console,Files=dir,Net=host`.
 With `Files=dir`, paths in the program start from `dir`: `fs.read("a.txt")` reads `dir/a.txt`.

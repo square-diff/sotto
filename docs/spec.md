@@ -1,4 +1,4 @@
-# Sotto language reference, version 0.4
+# Sotto language reference, version 0.5
 
 Sotto is a small, statically typed language that compiles to native code. It is meant for code
 that agents write and experienced developers review: the syntax is familiar, there is one way to
@@ -12,14 +12,15 @@ Its goals, and the mechanism behind each:
 | Fast | Compiles ahead of time to C, then to machine code. Reference counting, no garbage collector pauses. |
 | Reliable | No null, no exceptions, no uninitialised data. Overflow and bad indexes stop the program with a location. Errors are values that must be handled. |
 | Secure | Memory safe, with no `unsafe` and no foreign calls. Code can only touch the outside world through capabilities handed down from `main`. |
-| Agent-ready | One-page guide built into the compiler, every error reported at once with a suggested fix, JSON output, and `--allow` to cap what generated code may touch. |
+| Agent-ready | One-page guide built into the compiler, all type errors reported at once with suggested fixes, JSON output, and `--allow` to cap what generated code may touch. |
 | Private | `secret` types. A secret cannot be printed, stored in public data, branched on or used as an index until code holding `Declassify` reveals it. |
 
 ## 1. Lexical rules
 
 - Comments run from `//` to the end of the line.
+- The characters that change the direction of text, U+202A to U+202E and U+2066 to U+2069, are refused everywhere, because code could look different from what it does. In a string, write their bytes with `\x`.
 - A newline ends a statement when the last token could end one (a name, literal, `)`, `]`, `}`, `?`, `!`, `return`, `break`, `continue`). Newlines inside `(...)` and `[...]` are ignored. `;` also ends a statement. So a binary operator goes at the end of a line, never at the start of the next.
-- `else` goes on the same line as the `}` before it.
+- `else` may follow the `}` on the same line or start a new one.
 - Identifiers: `[A-Za-z_][A-Za-z0-9_]*`. `_` alone discards a value.
 - Integers: `42`, `1_000`, `0xff`. Floats need digits on both sides of the dot: `1.5`, `2.0e-3`. Byte literals: `'a'` is the int 97.
 - Strings: `"..."` with escapes `\n \t \r \0 \\ \" \' \xHH`. A string may not contain a raw newline. `{expr}` interpolates; strings in `expr` are written `"..."` or `\"...\"`; `{{` and `}}` are literal braces.
@@ -40,7 +41,8 @@ Its goals, and the mechanism behind each:
 | `T!` | result: `ok(x)` or `err(message)`; the message is a `str` |
 | `secret T` | secret value; `T` is `int`, `bool` or `str` |
 | `Name` | struct or enum; `alias.Name` from an imported module |
-| `Console Files Env Clock Random Declassify` | capabilities (section 8) |
+| `Console Files Net Env Clock Random Declassify` | capabilities (section 8) |
+| `Response Request` | structs that go with `Net`, unless the module has its own |
 
 `secret` binds tighter than `?` and `!`: `secret str?` is an optional secret string.
 
@@ -68,7 +70,19 @@ test "uses secrets" (d: Declassify) { ... }
 
 Module files must live in or below the directory of the file being compiled.
 
-A test may take only `Declassify`. `sotto test` runs the tests of the file it is given, not those of imported modules.
+### Tests
+
+`sotto test` runs the tests of the file it is given and of every module that it imports, except those of the standard library. Each test is a process of its own. It may take any capability but `Env`, each at most once:
+
+| | In a test |
+|---|---|
+| `Files` | confined, as if by `only`, to an empty directory that is removed after the run |
+| `Net` | never connects. `net.reply(r)` adds a `Response!` to the replies; each request takes the next one, `ok` or `err`, and stops the test if there is none. All other rules of `Net` apply, and a request that they refuse takes no reply. Each redirect that `get` follows takes one. `net.sent()` gives the requests that took a reply, as `[Request]` with `Request { method: str, url: str, headers: [str: str], body: str }`. Header names are in lower case, and those of `with_header` are included. |
+| `Clock` | stands still, except that `sleep` moves it at once. `now()` starts at 2026-01-01 00:00 UTC, `ticks()` at 0. |
+| `Console` | `io.printed()` gives what `print` and `write` have written so far. Reading finds the end of the input. |
+| `Random`, `Declassify` | as in a program |
+
+`reply`, `sent` and `printed` are errors anywhere but directly in the body of a `test`. On macOS the kernel also keeps a test from the network and from files outside its directory.
 
 Declarations may appear in any order. Fields and variants are separated by commas or newlines. Every top-level name in a module must be unique, and may not reuse a built-in type or function name. A struct may not exceed 64 KB, not counting what its strings, arrays, maps and enums point to. It may not contain itself directly or through `?`, `!` or another struct; go through an array, a map or an enum. Everything in a module can be used by its importers.
 
@@ -90,7 +104,7 @@ match e { some(x) => f(x), none => return }   // arms: a block or one statement;
 return x
 break
 continue
-assert cond               // always checked; a failed comparison prints both sides
+assert cond               // always checked; a failed comparison prints both sides, up to about 1000 bytes each
 ```
 
 - Conditions must be `bool`, with no parentheses needed.
@@ -172,7 +186,7 @@ Operands evaluate left to right. `&&`, `||` and `??` evaluate the right side onl
 
 ### Changing values
 
-`xs.push(v)`, `xs.pop()`, `xs.sort()`, `m.remove(k)` and calls that pass a `mut` argument change a variable. Two rules keep that easy to follow:
+`xs.push(v)`, `xs.pop()`, `xs.sort()`, `xs.sort_by(f)`, `m.remove(k)` and calls that pass a `mut` argument change a variable. Two rules keep that easy to follow:
 
 - They may only be the whole expression of a statement, `let`/`var`, assignment, `return` or `match`, optionally followed by `?` or `??`.
 - A variable passed as `mut` may not appear in any other argument of the same call.
@@ -200,8 +214,10 @@ Changes made through a `mut` parameter are visible to the caller at once, whatev
 ## 7. Built-in methods
 
 - `str`: `len()`, `find(sub) -> int?` (first match), `contains(sub)`, `starts_with(p)`, `ends_with(p)`, `split(sep) -> [str]` (traps on an empty separator), `replace(from, to)` (every match; traps on an empty `from`), `trim()` (ASCII whitespace), `lower()`, `upper()` (ASCII only), `pad_left(n)`, `pad_right(n)` (add spaces up to `n` bytes)
-- `[T]`: `len()`, `push(v)`, `pop() -> T?`, `sort()` (ascending, for `int float str`, never secrets); `join(sep) -> str` for `[str]`
+- `[T]`: `len()`, `push(v)`, `pop() -> T?`, `sort()` (ascending, for `int float str`, never secrets), `sort_by(before)`; `join(sep) -> str` for `[str]`
 - `[K: V]`: `len()`, `has(k)`, `keys() -> [K]`, `remove(k) -> V?`; `m[k] = v` inserts or replaces, and a replaced key keeps its position
+
+`xs.sort_by(before)` takes the name of a function, `before` or `alias.before`, with two parameters of the element type and the result `bool`: whether `a` goes before `b`. It cannot have a `requires`, and the elements cannot hold a capability. Equal elements keep their order. If the function contradicts itself, the order is unspecified, but no element is lost.
 
 ## 8. Capabilities
 
@@ -216,14 +232,16 @@ fn main(io: Console, fs: Files) -> void! { ... }
 | Capability | Methods |
 |---|---|
 | `Console` | `print(s)` adds a newline, `write(s)`, `error(s)` to stderr with a newline, `read_line() -> str?` without the newline, `read_secret() -> secret str?` with terminal echo off |
-| `Files` | `read(p) -> str!`, `read_secret(p) -> secret str!`, `write(p, s) -> void!`, `append(p, s) -> void!`, `remove(p) -> void!` (files only), `make_dir(p) -> void!`, `exists(p) -> bool`, `list(p) -> [str]!` sorted bare names, `only(dir) -> Files!`, `readonly() -> Files` |
+| `Files` | `read(p) -> str!`, `read_secret(p) -> secret str!`, `write(p, s) -> void!`, `append(p, s) -> void!`, `rename(from, to) -> void!`, `remove(p) -> void!` (files only), `make_dir(p) -> void!`, `remove_dir(p) -> void!` (empty only), `exists(p) -> bool`, `is_file(p) -> bool`, `is_dir(p) -> bool`, `is_link(p) -> bool`, `size(p) -> int!` in bytes (files only), `modified(p) -> int!` Unix time in ms, `list(p) -> [str]!` sorted bare names, `only(dir) -> Files!`, `readonly() -> Files` |
 | `Net` | `get(url) -> Response!`, `send(method, url, headers, body) -> Response!`, `only(host) -> Net!`, `with_header(name, value, d) -> Net!` |
 | `Env` | `args() -> [str]` without the program name, `get(name) -> str?`, `secret(name) -> secret str?` |
 | `Clock` | `now() -> int` Unix time in ms, `ticks() -> int` monotonic ns, `sleep(ms)`, which returns at once when `ms` is not above 0 |
 | `Random` | `int(lo, hi) -> int` with both ends included, `bytes(n) -> secret str`; from the operating system's secure generator |
 | `Declassify` | `reveal(x)` turns `secret T` into `T` |
 
-`fs.only(dir)` gives a `Files` whose paths are relative to `dir` and cannot leave it. The directory is opened once; each path is then resolved beneath it one component at a time, and absolute paths, `..` components and symbolic links are refused, so there is nothing to race. `dir` itself follows the rules of the `Files` it came from. `readonly()` refuses `write`, `append`, `remove` and `make_dir`. Neither can be undone. A path containing a zero byte is always an error. `exists` is false for a refused path.
+`fs.only(dir)` gives a `Files` whose paths are relative to `dir` and cannot leave it. The directory is opened once; each path is then resolved beneath it one component at a time, and absolute paths, `..` components and symbolic links are refused, so there is nothing to race. `dir` itself follows the rules of the `Files` it came from. `readonly()` refuses `write`, `append`, `rename`, `remove`, `make_dir` and `remove_dir`. Neither can be undone. A path containing a zero byte is always an error. `exists` and `is_…` are false for a refused path.
+
+`rename` replaces a file at `to` in one step: others see the old one or the new one, never a part. It does not wait for the disk, and it fails between file systems. Both paths follow the rules above. A link at `to` is itself replaced, and a confined `Files` refuses to move a link. Without confinement, everything but `rename`, `remove`, `remove_dir` and `is_link` follows links. A confined `Files` can tell with `is_link` that a name is a link, and nothing more.
 
 ### Network
 
@@ -237,6 +255,8 @@ fn main(io: Console, fs: Files) -> void! { ... }
 - Certificates are always checked, with TLS 1.2 or later. There is no way to turn that off.
 - A request fails after 20 seconds without a connection, after 5 minutes in total, redirects included, or when the response is over 100 MB unpacked. There are no cookies. The proxy variables that curl reads, such as `https_proxy`, work, except for this machine.
 - Requests are made by the system's libcurl (7.63 or later), which is loaded when a program with `Net` starts. Without it every request is an `err`. libcurl keeps its own copies of what it sends, which are not wiped.
+
+`std/sha256` has `hash(s) -> str`, the lowercase hex SHA-256 of public text, which needs no `Declassify`. `sha256`, `hmac` and `hex` take secrets and give secrets.
 
 `std/http` has `encode(s) -> str`, which makes text safe as one part of a URL. `std/json` has `parse`, `text`, `quote`, `at`, `str_at`, `int_at`, `float_at`, `bool_at` and `list_at`. A whole number that does not fit an `int` becomes a `Num`. The last of two equal keys wins. Input nested over 200 deep is refused. Strings are bytes, so invalid UTF-8 passes through. Parsed JSON can take 50 times the memory of its text.
 
@@ -265,7 +285,7 @@ A trap prints `trap: place: reason`, where the place is usually `file:line:col`,
 sotto run file.sot [args]
 sotto build file.sot [-o out]
 sotto check file.sot
-sotto test file.sot
+sotto test file.sot       // its tests, and those of the modules it imports
 sotto prove file.sot      // which checks are proved, and which run
 sotto audit file.sot      // what the program can touch, and where
 sotto emit file.sot       // print the generated C
@@ -274,8 +294,26 @@ sotto guide               // the language on one page
 
 Options go before the file. `--json` prints errors, test results, proofs and audits as one JSON object. `--doubt`, for `run`, `build`, `test` and `emit`, keeps the proved checks too, and says `the prover was wrong` if one of them fails. `--allow Console,Files=dir` makes `run`, `build`, `check` and `audit` refuse a program whose `main` asks for any other capability; `Files=dir` also confines `Files` to that directory, and `Net=host` limits `Net` to that host. Use it to run code you have not read.
 
-Compile errors look like `file:line:col: error: message` and exit with 1. Independent errors are all reported in one go.
+Compile errors look like `file:line:col: error: message` and exit with 1. Independent type errors are all reported in one go. A syntax error, or a module that cannot be read, stops the compiler and is reported alone.
 
-## 12. Not in 0.4
+### Audit
+
+`sotto audit` prints three lists:
+
+```
+capabilities: Console, Net
+given to other modules:
+  lib/api.sot fetch(net) gets Net, only "a.example", with_header "authorization", from main.sot
+  lib/log.sot send(net) gets Net, in full, from main.sot
+used:
+  Net.only "a.example"               main.sot:5:13
+```
+
+- The second has a line for every parameter through which a module gets a capability from another module, the standard library included. Capabilities of `main` are followed through calls, `let`, `?`, `match` and `?? return`. The narrowing is shown in the order it was done, and `in full` means all that `main` was given. If a function is called in several ways, all are listed: `in full; or only "a.example"`.
+- What the compiler does not follow is `limits not known`: a capability from a `var`, a struct, an array, an `if` value or the result of a function. A host or directory that is not a literal or a `const` is `(decided at run time)`. `not reached from main` means that no call leads there.
+- `Files` and `Net` have limits; for the other capabilities only the name is shown. A type with capabilities inside is shown as `Kit with Net inside`.
+- This list is sorted by name and has no line numbers, so two versions of a program can be compared with `diff`. `--json` has the positions, as `given`.
+
+## 12. Not in 0.5
 
 Generics, closures, methods on your own types, threads, HTTP servers and other network protocols, private module members, a package manager.

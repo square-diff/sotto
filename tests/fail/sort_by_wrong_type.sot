@@ -1,0 +1,6 @@
+// error: needs the name of a function like `fn before(a: int, b: int) -> bool`
+fn before(a: float, b: float) -> bool { return a < b }
+fn main() {
+  var xs = [2, 1]
+  xs.sort_by(before)
+}

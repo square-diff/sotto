@@ -1,0 +1,52 @@
+// Everything but links, which Sotto cannot make; tests/cli.py has those.
+fn tell(io: Console, what: str, r: void!) {
+  match r {
+    ok => io.print("{what}: ok")
+    err(e) => io.print("{what}: {e}")
+  }
+}
+fn number(r: int!) -> str {
+  match r {
+    ok(n) => return str(n)
+    err(e) => return e
+  }
+}
+
+fn main(io: Console, fs: Files, clock: Clock) -> void! {
+  fs.make_dir("box")?
+  fs.make_dir("box/in")?
+  fs.write("outside", "o")?
+  let box = fs.only("box")?
+  box.write("a", "one")?
+  box.write("b", "two")?
+  tell(io, "replace", box.rename("a", "b"))
+  io.print("{box.read("b")?} {box.exists("a")}")
+  tell(io, "into a directory", box.rename("b", "in/c"))
+  tell(io, "missing", box.rename("nope", "x"))
+  tell(io, "from outside", box.rename("../outside", "x"))
+  tell(io, "to outside", box.rename("in/c", "../x"))
+  tell(io, "to outside, deeper", box.rename("in/c", "in/../../x"))
+  tell(io, "absolute", box.rename("in/c", "/tmp/x"))
+  tell(io, "zero byte", box.rename("in/c", "x\0y"))
+  match box.rename(".", "x") { ok => io.print("moved its own root") err(_) => io.print("its own root stays") }
+  let ro = box.readonly()
+  tell(io, "read-only", ro.rename("in/c", "x"))
+  tell(io, "read-only", ro.remove_dir("in"))
+  io.print("{ro.is_dir("in")} {ro.is_file("in/c")} {ro.is_file("in")} {ro.is_link("in")} {ro.is_dir("..")} {ro.is_file("../outside")}")
+  io.print("{number(ro.size("in/c"))} {number(ro.size("nope"))}")
+  io.print(number(ro.size("in")))
+  io.print(number(ro.size("../outside")))
+  io.print(number(ro.modified("../outside")))
+  let age = clock.now() - ro.modified("in/c")?
+  io.print("{age > -5000 && age < 600000}")
+  tell(io, "not empty", box.remove_dir("in"))
+  box.remove("in/c")?
+  tell(io, "empty", box.remove_dir("in"))
+  tell(io, "its own root", box.remove_dir("."))
+  tell(io, "outside", box.remove_dir("../box"))
+  tell(io, "file", fs.remove_dir("outside"))
+  fs.remove_dir("box")?
+  io.print("{fs.exists("box")} {fs.read("outside")?}")
+  fs.remove("outside")?
+  return ok()
+}

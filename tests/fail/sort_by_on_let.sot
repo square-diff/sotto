@@ -1,0 +1,6 @@
+// error: `xs` cannot be changed
+fn before(a: int, b: int) -> bool { return a < b }
+fn main() {
+  let xs = [2, 1]
+  xs.sort_by(before)
+}

@@ -41,6 +41,24 @@ static inline struct $N *$N_push(struct $N *a, $T v) {
   a->d[a->len++] = v;
   return a;
 }
+/// A stable merge sort. The bounds never depend on what `before` says, so it cannot lead outside the array.
+static void $N_sort_by(struct $N *a, bool (*before)($T, $T)) {
+  i64 n = a->len;
+  if (n < 2) return;
+  $T *from = a->d;
+  $T *to = obj_alloc(size_of(0, n, sizeof *to));
+  $T *spare = to;
+  for (i64 w = 1; w < n; w *= 2) {
+    for (i64 lo = 0; lo < n; lo += 2 * w) {
+      i64 mid = lo + w < n ? lo + w : n, hi = mid + w < n ? mid + w : n, i = lo, j = mid;
+      for (i64 k = lo; k < hi; k++) to[k] = j < hi && (i == mid || before(from[j], from[i])) ? from[j++] : from[i++];
+    }
+    $T *t = from; from = to; to = t;
+  }
+  if (from != a->d) memcpy(a->d, from, n * sizeof *from);
+  if ($WIPE) wipe(spare, n * sizeof *spare);
+  free(spare);
+}
 static struct $N *$N_repeat($T v, i64 n) {
   struct $N *a = $N_new(n);
   for (i64 i = 0; i < n; i++) a->d[i] = $RETAIN_V;

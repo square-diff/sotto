@@ -1,0 +1,8 @@
+// error: has a `requires`, which `sort_by` cannot keep
+fn before(a: int, b: int) -> bool
+  requires a > 0
+{ return a < b }
+fn main() {
+  var xs = [2, 1]
+  xs.sort_by(before)
+}

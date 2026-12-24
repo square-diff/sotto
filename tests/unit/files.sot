@@ -1,0 +1,41 @@
+fn save(fs: Files, name: str, text: str) -> void! {
+  fs.write("{name}.new", text)?
+  return fs.rename("{name}.new", name)
+}
+
+fn all(fs: Files) -> void! {
+  save(fs, "a.txt", "one")?
+  save(fs, "a.txt", "two")?
+  assert fs.read("a.txt")? == "two"
+  assert fs.list(".")? == ["a.txt"]
+  fs.make_dir("d")?
+  assert fs.is_dir("d") && !fs.is_file("d") && fs.is_file("a.txt") && !fs.is_link("a.txt") && !fs.is_dir("none")
+  fs.only("d")?.write("in", "12345")?
+  assert fs.size("d/in")? == 5
+  return ok()
+}
+
+test "a fresh directory" (fs: Files) {
+  assert (fs.list(".") ?? ["?"]) == []
+  match all(fs) { ok => { } err(e) => panic(e) }
+}
+
+test "another one, and nothing outside" (fs: Files) {
+  assert (fs.list(".") ?? ["?"]) == []
+  match fs.read("/etc/hosts") { ok(_) => panic("absolute") err(_) => { } }
+  match fs.list("..") { ok(_) => panic("climbed") err(_) => { } }
+}
+
+test "output is seen, input is empty" (io: Console) {
+  assert io.printed() == ""
+  io.print("a")
+  io.write("b")
+  assert io.printed() == "a\nb"
+  assert io.read_line() == none
+}
+
+test "random and secrets" (r: Random, d: Declassify) {
+  let n = r.int(1, 6)
+  assert 1 <= n && n <= 6
+  assert d.reveal(r.bytes(4)).len() == 4
+}

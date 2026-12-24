@@ -1,0 +1,11 @@
+// trap: 0, 0 ... == \[:\]$
+struct B { m: [int: int] }
+fn main() {
+  var m: [int: int] = [:]
+  for i in 0..100000 { m[i] = 0 }
+  var none_left: [int: int] = [:]
+  assert B(m: m).m.keys().len() == 100000
+  var xs = [0; 100000]
+  assert [xs.len(): xs] == [:]
+  assert none_left == m
+}

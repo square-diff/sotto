@@ -1,0 +1,3 @@
+use "geo.sot" as geo
+
+fn left(a: geo.Point, b: geo.Point) -> bool { return a.x < b.x }

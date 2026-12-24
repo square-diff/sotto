@@ -1,0 +1,5 @@
+// trap: assertion failed: P(name: "a\\"\\n\\x01", at: some(1.5), all: \["k": S.Two(1, true), "l": S.One\]) != P(name: "a\\"\\n\\x01", at: some(1.5), all: \["k": S.Two(1, true), "l": S.One\])
+struct P { name: str, at: float?, all: [str: S] }
+enum S { One, Two(int, bool) }
+fn make(n: int) -> P { return P(name: "a\"\n\x01", at: some(1.5), all: ["k": S.Two(n, true), "l": S.One]) }
+fn main() { assert make(1) != make(1) }

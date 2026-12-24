@@ -420,7 +420,25 @@ struct Parser {
     depth: usize,
 }
 
+/// The characters that change the direction of text: the length of what comes before the first one, and its code.
+pub fn find_bidi(s: &[u8]) -> Option<(usize, u32)> {
+    s.windows(3).enumerate().find_map(|(i, w)| match w {
+        [0xE2, 0x80, c @ 0xAA..=0xAE] => Some((i, 0x202A + (c - 0xAA) as u32)),
+        [0xE2, 0x81, c @ 0xA6..=0xA9] => Some((i, 0x2066 + (c - 0xA6) as u32)),
+        _ => None,
+    })
+}
+
 pub fn parse(src: &[u8], file: usize) -> R<Vec<(Pos, Item)>> {
+    if let Some((at, code)) = find_bidi(src) {
+        let line = src[..at].iter().filter(|c| **c == b'\n').count() as u32 + 1;
+        let col = src[..at].iter().rev().take_while(|c| **c != b'\n').filter(|c| **c & 0xC0 != 0x80).count() as u32 + 1;
+        let msg = format!(
+            "the character U+{:04X} changes the direction of text, so code can look different from what it does; remove it, or write `\\x{:02X}\\x{:02X}\\x{:02X}` in a string",
+            code, src[at], src[at + 1], src[at + 2]
+        );
+        return fail(Pos { file, line, col }, msg);
+    }
     let mut lx = Lexer { s: src, i: 0, pos: Pos { file, line: 1, col: 1 }, depth: 0 };
     let t = lx.run(false)?;
     let mut p = Parser { t, i: 0, depth: 0 };

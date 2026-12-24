@@ -1,0 +1,3 @@
+// error: a module path cannot have control characters
+use "lib/a\n.sot" as a
+fn main() { }

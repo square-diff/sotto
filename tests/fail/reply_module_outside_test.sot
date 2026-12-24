@@ -1,0 +1,3 @@
+// error: `reply` only works directly inside a `test`
+use "std/http" as http
+fn main(net: Net) { http.reply(net, err("no")) }

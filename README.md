@@ -17,13 +17,14 @@ fn main(io: Console, env: Env) {
 `main` asks for `Console` and `Env`, so this program can print and read its arguments. It cannot
 open a file or a connection, and neither can any module it imports. You can tell from one line.
 
-- **For agents.** `sotto guide` prints the whole language on one page. The compiler reports every
-  error at once, with the fix in the message, and speaks JSON with `--json`.
+- **For agents.** `sotto guide` prints the whole language on one page. The compiler reports all
+  type errors at once, with the fix in the message, and speaks JSON with `--json`.
 - **For the person running the agent.** `sotto run --allow Console,Files=./data,Net=api.example.com task.sot`
   refuses code that asks for more, and confines it to one directory and one host. `sotto audit` lists every place
-  a program touches the outside world.
+  a program touches the outside world, and what each module is given: `net` in full, or only one host.
 - **Reliable.** No null, no exceptions, no ignored errors. Overflow and bad indexes stop the
-  program and say where. Tests live next to the code.
+  program and say where. Tests live next to the code,
+  with files, network and clock of their own.
 - **Secure.** Memory safe, with no `unsafe` and no calls into C.
 - **Private.** A `secret` value cannot be printed, branched on or stored in public data. Only code
   that was handed `Declassify` can reveal it. The compiler sends nothing anywhere, and a program
@@ -142,7 +143,7 @@ Most of the rest were in helper functions that the contracts themselves rely on.
 
 ## Limits
 
-Version 0.4 is new and has had no outside security review. Do not rely on it alone to contain
+Version 0.5 is new and has had no outside security review. Do not rely on it alone to contain
 hostile code or to protect real keys.
 
 - No generics, closures, threads, HTTP server or package manager yet.

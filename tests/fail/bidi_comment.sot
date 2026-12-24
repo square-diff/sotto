@@ -1,0 +1,4 @@
+// error: U+202E changes the direction of text
+fn main() {
+  // ‮ hidden
+}

@@ -1,0 +1,2 @@
+// error: `\\xE2\\x81\\xA6` in a string
+fn main(io: Console) { io.print("⁦") }

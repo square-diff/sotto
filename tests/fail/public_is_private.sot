@@ -1,0 +1,2 @@
+// error: unknown function `public`
+fn main(io: Console, env: Env) { io.print(public(env.secret("KEY") ?? "")) }
