@@ -1,0 +1,48 @@
+// `if` as a value, and `else` on its own line.
+struct P { name: str, xs: [int] }
+fn sign(n: int) -> str {
+  return if n < 0 { "neg" } else if n == 0 { "zero" } else { "pos" }
+}
+fn at(xs: [int], i: int) -> int
+  requires i >= 0
+{
+  return if i < xs.len() { xs[i] } else { -1 }
+}
+fn cap(n: int) -> int
+  ensures result <= 10 && (result == n || n > 10)
+{
+  let r = if n > 10 { 10 } else { n }
+  prove r <= 10
+  return r
+}
+fn first(xs: [int], ask: bool) -> int? {
+  let v = if ask { parse_int("{xs[0]}")? } else { 0 }
+  return some(v + 1)
+}
+fn main(io: Console) {
+  io.print("{sign(-1)} {sign(0)} {sign(5)} {at([7, 8], 1)} {at([7, 8], 2)} {cap(50)} {cap(3)}")
+  var p = P(name: "a", xs: [1, 2])
+  for i in 0..3 {
+    p = if i % 2 == 0 { P(name: p.name + "b", xs: p.xs) } else { p }
+    p.name = if p.name.len() > 2 { p.name + "!" } else { p.name }
+  }
+  let o: int? = if p.xs.len() > 5 { some(1) } else { none }
+  let f: [str] = if true { [] } else { [p.name] }
+  io.print("{p.name} {o ?? 9} {f.len()} {first(p.xs, true) ?? 0} {if p.xs.len() == 2 { "two" } else { "many" }}")
+  if p.xs.len() == 1 {
+    io.print("one")
+  }
+  // a comment between them
+
+  else if p.xs.len() == 2 {
+    io.print("two")
+  }
+  else {
+    io.print("more")
+  }
+  match o { some(v) => io.print("{v}")  none => io.print("none") }
+  match first([], false) { some(v) => { io.print("{v}") }, none => return, }
+  if false { io.print("no") }
+
+  io.print("end")
+}

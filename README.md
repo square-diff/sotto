@@ -93,6 +93,22 @@ not compile, "stops" that the program stops when it gets there, "silent" that it
 Default release settings; C warns about the forgotten case. The password and the secret are only protected if they are read with
 `env.secret`; read as plain text, Sotto is as silent as the others.
 
+## Can agents write it?
+
+Agents that had read only `sotto guide` wrote the same twelve small programs as agents using languages they
+know from training: web API clients, file tools and text filters, scored by 20 hidden tests each.
+
+| Programs that pass every test, of 12 | Python | TypeScript | Rust | **Sotto** |
+|---|---|---|---|---|
+| Sonnet, first version | 12 | 12 | 12 | **10** |
+| Sonnet, final version | 12 | 12 | 12 | **12** |
+| Haiku, first version | 11 | 12 | 12 | **9** |
+| Haiku, final version | 11 | 12 | 12 | **12** |
+
+So agents get there, but Sotto costs them more: about 25% more tokens than Python for Sonnet, 41% for Haiku.
+These tasks are too easy to show whether any language leads to fewer mistakes. Haiku's Sotto numbers are from 0.4, which was improved after watching
+agents use 0.3 on the same tasks (7 right at first, 12 at the end); Sonnet used 0.3. Details and limits are in [bench/agents](bench/agents/README.md).
+
 ## Contracts
 
 ```
@@ -126,7 +142,7 @@ Most of the rest were in helper functions that the contracts themselves rely on.
 
 ## Limits
 
-Version 0.3 is new and has had no outside security review. Do not rely on it alone to contain
+Version 0.4 is new and has had no outside security review. Do not rely on it alone to contain
 hostile code or to protect real keys.
 
 - No generics, closures, threads, HTTP server or package manager yet.

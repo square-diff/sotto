@@ -4,7 +4,7 @@
 struct Response { status: int, headers: [str: str], body: str }
 
 fn get(net: Net, url: str) -> Response! {
-  return send(net, "GET", url, [:], "")
+  return response(net.raw("GET", url, [], "", true)?)
 }
 
 fn send(net: Net, method: str, url: str, headers: [str: str], body: str) -> Response! {
@@ -13,7 +13,10 @@ fn send(net: Net, method: str, url: str, headers: [str: str], body: str) -> Resp
     lines.push(name)
     lines.push(value)
   }
-  let raw = net.raw(method, url, lines, body)?
+  return response(net.raw(method, url, lines, body, false)?)
+}
+
+fn response(raw: [str]) -> Response! {
   var found: [str: str] = [:]
   var i = 2
   while i + 1 < raw.len() {

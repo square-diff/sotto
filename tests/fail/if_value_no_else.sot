@@ -1,0 +1,5 @@
+// error: an `if` that gives a value needs an `else`
+fn f(a: bool) -> int {
+  let x = if a { 1 }
+  return x
+}

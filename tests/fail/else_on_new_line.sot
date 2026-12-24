@@ -1,5 +1,0 @@
-// error: else
-fn main() {
-  if true { }
-  else { }
-}

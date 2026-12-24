@@ -1,0 +1,8 @@
+// error: a pattern is only the name of the case
+enum E { A(int), B }
+fn f(e: E) -> int {
+  match e {
+    E.A(n) => return n
+    E.B => return 0
+  }
+}

@@ -1,0 +1,1 @@
+TypeScript, run directly by Node 26 (types are stripped, so no `enum`, no parameter properties; relative imports need the `.ts` ending). No npm packages; `fetch` and `node:` modules are there. Program: `src/NN.ts`. `./go check NN` runs `tsc --strict`. Your own tests: `src/NN.test.ts` with `node:test`, run with `./go test NN`.

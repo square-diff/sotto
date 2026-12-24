@@ -47,6 +47,9 @@ const PUNCT: &[&str] = &[
     "{", "}",
 ];
 const MAX_DEPTH: usize = 200;
+const NOT_CLOSED: &str = "this string is never closed";
+const NO_BRACE: &str = "unterminated interpolation in string";
+const NEWLINE: &str = "a string cannot contain a newline; use \\n";
 const MAX_CHAIN: usize = 2000;
 
 struct Lexer<'a> {
@@ -81,7 +84,7 @@ impl<'a> Lexer<'a> {
             let pos = self.pos;
             if self.i >= self.s.len() {
                 if in_string {
-                    return fail(pos, "unterminated interpolation in string");
+                    return fail(pos, NO_BRACE);
                 }
                 if let Some((b, p)) = open.pop() {
                     return fail(p, format!("this `{}` is never closed", b));
@@ -93,7 +96,7 @@ impl<'a> Lexer<'a> {
             let c = self.peek(0);
             if c == b'\n' {
                 if in_string {
-                    return fail(pos, "a string cannot contain a newline; use \\n");
+                    return fail(pos, NEWLINE);
                 }
                 self.bump();
                 let ignored = matches!(open.last(), Some(("(", _)) | Some(("[", _)));
@@ -139,8 +142,10 @@ impl<'a> Lexer<'a> {
                 out.push((KEYWORDS.iter().find(|k| **k == w).map_or_else(|| T::Id(w.to_string()), |k| T::P(k)), pos));
                 continue;
             }
-            if c == b'"' {
-                let t = self.string(pos)?;
+            // Inside `{...}` a string may also be written `\"...\"`, as in languages that need that.
+            let escaped = in_string && c == b'\\' && self.peek(1) == b'"';
+            if c == b'"' || escaped {
+                let t = self.string(pos, escaped)?;
                 out.push((t, pos));
                 continue;
             }
@@ -243,15 +248,25 @@ impl<'a> Lexer<'a> {
         })
     }
 
-    fn string(&mut self, pos: Pos) -> R<T> {
+    fn string(&mut self, pos: Pos, escaped: bool) -> R<T> {
         self.bump();
+        if escaped {
+            self.bump();
+        }
         let mut parts = vec![];
         let mut text = vec![];
         loop {
             if self.i >= self.s.len() || self.peek(0) == b'\n' {
-                return fail(pos, "this string is never closed");
+                return fail(pos, NOT_CLOSED);
             }
             match self.peek(0) {
+                b'"' if escaped => return fail(self.pos, "this string began with `\\\"`, so end it with `\\\"`"),
+                b'\\' if escaped && self.peek(1) == b'"' => {
+                    self.bump();
+                    self.bump();
+                    parts.push(Part::Text(text));
+                    return Ok(T::Str(parts));
+                }
                 b'"' => {
                     self.bump();
                     parts.push(Part::Text(text));
@@ -272,9 +287,17 @@ impl<'a> Lexer<'a> {
                     if self.depth > 20 {
                         return fail(self.pos, "nested too deeply");
                     }
+                    let brace = self.pos;
                     self.bump();
                     parts.push(Part::Text(std::mem::take(&mut text)));
-                    parts.push(Part::Code(self.run(true)?));
+                    match self.run(true) {
+                        Ok(code) => parts.push(Part::Code(code)),
+                        // Most likely it was not meant as code.
+                        Err(e) if e.pos.line == brace.line && [NOT_CLOSED, NEWLINE, NO_BRACE].contains(&&e.msg[..]) => {
+                            return fail(brace, "this `{` starts code that has no `}` in this string; write `{{` for a literal brace")
+                        }
+                        Err(e) => return Err(e),
+                    }
                     self.depth -= 1;
                 }
                 _ => {
@@ -324,6 +347,8 @@ pub enum Ex {
     Map(Vec<(E, E)>),
     Try(Box<E>),
     Else(Box<E>, Box<E>),
+    /// `if c { a } else { b }` as a value.
+    If(Box<E>, Box<E>, Box<E>),
     /// `all i in a..b: cond`
     All(String, Box<E>, Box<E>, Box<E>),
     /// `return`, `break`, `continue` or `panic` on the right of `??`.
@@ -694,15 +719,20 @@ impl Parser {
             while !self.eat("}") {
                 let pos = self.pos();
                 let name = self.name()?;
+                if self.is(".") {
+                    return fail(pos, "a pattern is only the name of the case, like `Circle(r)`, without its enum");
+                }
                 let binds = if self.eat("(") { Some(self.list(")", |p| p.name())?) } else { None };
                 self.want("=>")?;
                 let body = if self.is("{") {
                     self.block()?
                 } else {
-                    let s = self.deeper(|p| p.statement())?;
-                    self.end_statement()?;
-                    vec![s]
+                    vec![self.deeper(|p| p.statement())?]
                 };
+                // The next arm may follow on the same line, with or without a comma.
+                if !self.eat(",") && !matches!(self.peek(), T::Id(_)) {
+                    self.end_statement()?;
+                }
                 self.newlines();
                 arms.push(Arm { pos, name, binds, body });
             }
@@ -738,7 +768,7 @@ impl Parser {
     /// `return`, `break` and `continue`: allowed as statements and after `??`.
     fn jump(&mut self) -> R<Option<Sk>> {
         if self.eat("return") {
-            let bare = self.is("}") || self.is(";") || matches!(self.peek(), T::Newline | T::Eof);
+            let bare = self.is("}") || self.is(";") || self.is(",") || matches!(self.peek(), T::Newline | T::Eof);
             return Ok(Some(Sk::Return(if bare { None } else { Some(self.expr()?) })));
         }
         if self.eat("break") {
@@ -753,13 +783,50 @@ impl Parser {
             p.want("if")?;
             let c = p.expr()?;
             let then = p.block()?;
-            let other = if p.eat("else") {
+            let other = if p.eat_else() {
                 Some(if p.is("if") { vec![p.if_statement()?] } else { p.block()? })
             } else {
                 None
             };
             Ok(St { pos, k: Sk::If(c, then, other) })
         })
+    }
+
+    /// `else` may also stand on a line of its own.
+    fn eat_else(&mut self) -> bool {
+        let start = self.i;
+        while *self.peek() == T::Newline {
+            self.next();
+        }
+        let found = self.eat("else");
+        if !found {
+            self.i = start;
+        }
+        found
+    }
+
+    fn if_value(&mut self, pos: Pos) -> R<Ex> {
+        self.deeper(|p| {
+            let c = p.expr()?;
+            let a = p.value_block()?;
+            if !p.eat_else() {
+                return fail(pos, "an `if` that gives a value needs an `else`");
+            }
+            let epos = p.pos();
+            let b = if p.eat("if") { E { pos: epos, k: p.if_value(epos)? } } else { p.value_block()? };
+            Ok(Ex::If(Box::new(c), Box::new(a), Box::new(b)))
+        })
+    }
+
+    fn value_block(&mut self) -> R<E> {
+        self.want("{")?;
+        self.newlines();
+        let e = self.expr()?;
+        self.newlines();
+        if !self.eat("}") {
+            return fail(self.pos(), "each branch of an `if` that gives a value is one expression");
+        }
+        Ok(e)
     }
 
     fn expr(&mut self) -> R<E> {
@@ -966,7 +1033,7 @@ impl Parser {
                 }
                 Ex::Interp(out)
             }
-            T::P("else") => return fail(pos, "`else` must be on the same line as the `}` before it"),
+            T::P("if") => self.if_value(pos)?,
             t => return fail(pos, format!("expected an expression, found {}", describe(&t))),
         };
         Ok(E { pos, k })

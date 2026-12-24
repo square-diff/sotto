@@ -50,10 +50,12 @@ test "secrets can be tested" (d: Declassify) { assert d.reveal(sha.hex("abc")).s
 
 - **No global I/O.** `main` receives capabilities as parameters (any of `Console Files Net Env
   Clock Random Declassify`, each once). Pass them on to functions that need them. Ask only for those you use.
+- An `err(msg)` that leaves `main` prints just `msg` to stderr and exits with 1. If it should begin with `error: `, write that
+  yourself: rename your `main` to `run` and use `match run(...) { ok => return ok()  err(m) => return err("error: {m}") }`.
 - `let` is fixed, `var` can change. There is no `let mut`. Parameters are fixed: copy to a `var`,
   or take `x: mut T` and call with `f(mut x)`.
 - Everything is a value. `var b = a` is a copy, made lazily, so it is cheap.
-- `io.print` takes one `str`: use `"{x}"` or `str(x)`. Any expression fits in the braces. Literal braces are `{{` and `}}`.
+- `io.print` takes one `str`: use `"{x}"` or `str(x)`. Any expression fits in the braces. Literal braces are `{{` and `}}`, also in short strings: `s.starts_with("{{")`.
   `str(1.0)` is `1.0`; use `fixed(x, 2)` for a set number of decimals.
 - Struct literal: `Item(name: "x", ...)`, all fields named. Enum value: `Shape.Rect(1.0, 2.0)`. Pattern: `Rect(w, h)`.
 - `m[k]` on a map is `V?`. Unwrap with `??`. There is no `m[k] += 1`. To change a stored value:
@@ -66,9 +68,9 @@ test "secrets can be tested" (d: Declassify) { assert d.reveal(sha.hex("abc")).s
 - `?` returns early: results in functions returning `U!`, optionals in functions returning `U?`.
 - No int/float mixing: `float(n)`, `int(x)`. Overflow, bad index, division by zero stop the program.
   Use `+% -% *%` to wrap.
-- `if` and `match` are statements, not expressions: declare a `var` first and assign to it.
+- `if` can give a value, one expression per branch: `let s = if n == 1 { "day" } else { "days" }`. `match` cannot: declare a `var` first and assign to it.
 - `match` works on enums, `some(x)`/`none`, `ok(x)`/`err(msg)`. For ints and strings use `if`. For `void!` write `ok => ...`.
-- Operators go at the end of a line, not the start of the next. `} else {` on one line.
+- Operators go at the end of a line, not the start of the next.
 - `==` compares whole values, arrays, maps, structs and enums included: `assert xs == [1, 2]`, `x == none`.
   A `T!` cannot be compared: `assert (f() ?? 0) == 1`, or `match` it to look at the error.
 - `s[i]` is a byte (`int`); compare with `'a'`. `byte(n)` makes a one-byte string.
@@ -166,6 +168,7 @@ fn main(io: Console, env: Env, net: Net, d: Declassify) -> void! {
 ```
 
 - `struct Response { status: int, headers: [str: str], body: str }` is known everywhere; tests can build one. Header names are in lower case.
+- `get` follows redirects, `send` never does: with `send("GET", url, [:], "")` you see the 3xx yourself.
 - Any status is `ok`, 404 included: check `r.status`. `err` means that no complete response came,
   for example after 5 minutes. To try again later, take a `Clock` and call `clock.sleep(1000)`.
 - `only(host)` limits a `Net` for good, redirects included. A host is `api.example.com`, or `http://localhost:8080` with its scheme and port.

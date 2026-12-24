@@ -159,9 +159,9 @@ assert "redirects to a host that this Net does not allow" in out and [s[0] for s
 for to in ["http://example.com/", "file:///etc/passwd", "ftp://127.0.0.1/", "http://u:p@127.0.0.1:%d/" % B]:
     out = gets(a + "/to/" + to)
     assert out.startswith("error: ") and len(seen) == 1, (to, out)
-out = run('  show(io, net.send("GET", "%s/to/%s/x", ["Authorization": "k", "Cookie": "c", "X-Other": "o", "Accept": "a"], ""))' % (a, b))
-assert seen[0][3]["Authorization"] == "k" and seen[1][0] == B
-assert not seen[1][3]["Authorization"] and not seen[1][3]["Cookie"] and not seen[1][3]["X-Other"] and seen[1][3]["Accept"] == "a"
+for m in ["GET", "HEAD"]:  # only `get` follows
+    assert run('  show(io, net.send("%s", "%s/to/%s/x", ["Authorization": "k"], ""))' % (m, a, b)).startswith("302 ") and [s[0] for s in seen] == [A]
+assert gets(a + "/a/../b/./c//d") == "200 GET /a/../b/./c//d \n"  # the path is sent as it is
 assert run('  show(io, net.send("POST", "%s/to//x", [:], "b"))' % a) == "302 moved\n" and len(seen) == 1
 
 # ---- keys

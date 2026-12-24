@@ -1,0 +1,5 @@
+// error: expected `int`, found `str`
+fn f(a: bool) -> int {
+  let x = if a { 1 } else { "b" }
+  return x
+}

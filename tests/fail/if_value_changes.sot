@@ -1,0 +1,6 @@
+// error: a call that changes a variable must stand alone
+fn f(a: bool) -> int? {
+  var xs = [1]
+  let x = if a { xs.pop() } else { none }
+  return x
+}

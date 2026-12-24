@@ -2971,6 +2971,43 @@ impl<'a> Gen<'a> {
                 };
                 Ok(Op { v: Some(v), ..self.held(t, out) })
             }
+            Ex::If(c, a, b) => {
+                let (c, truth) = self.condition(c, "`if`")?;
+                let (out, start) = (self.fresh(), self.body.len());
+                let (depth, mark) = (self.scopes.len(), self.p.facts.len());
+                let before = self.values(depth);
+                let mut t = want.cloned();
+                let mut ways = vec![];
+                for (e, way) in [(a, truth.clone()), (b, truth.not())] {
+                    self.put(if ways.is_empty() { format!("if ({})", c) } else { "else".into() });
+                    self.open();
+                    self.p.assume(way.clone());
+                    let mut op = self.expr(e, t.as_ref())?;
+                    if let Some(t) = &t {
+                        op = self.coerce(op, t, e.pos)?;
+                    }
+                    if op.ty == Void {
+                        return fail(e.pos, "this has no value");
+                    }
+                    t = Some(op.ty.clone());
+                    ways.push((way, self.val(&op)));
+                    let v = self.give(op);
+                    self.put(format!("{} = {};", out, v));
+                    self.p.facts.truncate(mark);
+                    self.set_values(depth, &before);
+                    self.close(false);
+                }
+                let t = t.unwrap();
+                // Only now is the type known.
+                let declare = format!("{} {};\n", self.ctype(&t), out);
+                self.body.insert_str(start, &declare);
+                let v = self.p.fresh(Self::range(&t));
+                if t == Int {
+                    let ways = ways.into_iter().map(|(way, x)| Cond::And(vec![way, self.p.eq(&v, &x)])).collect();
+                    self.p.assume(Cond::Or(ways));
+                }
+                Ok(Op { v: Some(v), ..self.held(t, out) })
+            }
             Ex::All(name, a, b, body) => {
                 let mut leaves = None;
                 walk(&Node::E(body), &mut |n| if let Node::E(E { pos, k: Ex::Try(_) | Ex::Diverge(_) }) = n {
@@ -3841,7 +3878,7 @@ impl<'a> Gen<'a> {
             "write" | "append" => vec![Str, Str],
             "int" => vec![Int, Int],
             "with_header" => vec![Str, sec(Str), Ty::Cap(Cap::Declassify)],
-            "raw" => vec![Str, Str, Arr(Box::new(Str)), Str],
+            "raw" => vec![Str, Str, Arr(Box::new(Str)), Str, Bool],
             "bytes" | "sleep" => vec![Int],
             _ => vec![],
         };
@@ -3961,6 +3998,7 @@ fn walk<'a>(n: &Node<'a>, f: &mut dyn FnMut(&Node<'a>)) {
             }
             Ex::Map(a) => a.iter().for_each(|(k, v)| parts.extend([Node::E(k), Node::E(v)])),
             Ex::Diverge(s) => parts.push(Node::S(s)),
+            Ex::If(a, b, c) => parts.extend([Node::E(a), Node::E(b), Node::E(c)]),
             Ex::All(_, a, b, c) => parts.extend([Node::E(a), Node::E(b), Node::E(c)]),
         },
         Node::S(s) => match &s.k {

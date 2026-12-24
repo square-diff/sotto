@@ -1,0 +1,4 @@
+// error: expected `=>`
+fn f(o: int?) -> int {
+  match o { some(v) => return v none return 0 }
+}

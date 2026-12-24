@@ -17,7 +17,7 @@ const SIGINT: i32 = 2;
 const SIG_IGN: usize = 1;
 
 const USAGE: &str = "\
-Sotto 0.3.0
+Sotto 0.4.0
 
   sotto run file.sot [args]       compile and run
   sotto build file.sot [-o out]   compile to a program

@@ -1,0 +1,7 @@
+// Strings inside an interpolation can be written with or without backslashes.
+fn main(io: Console) {
+  let m = ["a": "x"]
+  let xs = ["p", "q"]
+  io.print("{m["b"] ?? "none"} {m[\"b\"] ?? \"none\"}")
+  io.print("[{xs.join(\", \")}] {{\"k\": \"{xs[0] + \"\\n{m[\"a\"] ?? \"\"}\"}\"}}")
+}

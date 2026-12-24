@@ -10,7 +10,7 @@ enum {
   C_ACCEPT_ENCODING = 10102, C_TIMEOUT_MS = 155, C_CONNECTTIMEOUT_MS = 156, C_NOPROXY = 10177, C_PROTOCOLS = 181,
   C_SUPPRESS_CONNECT_HEADERS = 265, C_CURLU = 10282, C_WRITEFUNCTION = 20011, C_HEADERFUNCTION = 20079,
   C_POSTFIELDSIZE_LARGE = 30120, I_REDIRECT_URL = 0x100000 + 31, I_RESPONSE_CODE = 0x200000 + 2,
-  U_URL = 0, U_SCHEME, U_USER, U_PASSWORD, U_HOST = 5, U_PORT, U_PATH, U_QUERY, U_FRAGMENT, U_ZONEID, U_DEFAULT_PORT = 1
+  U_URL = 0, U_SCHEME, U_USER, U_PASSWORD, U_HOST = 5, U_PORT, U_PATH, U_QUERY, U_FRAGMENT, U_ZONEID, U_DEFAULT_PORT = 1, U_PATH_AS_IS = 1 << 4
 };
 #define NET_MAX_BODY (INT64_C(100) << 20)
 #define NET_MAX_REDIRECTS 10
@@ -106,7 +106,7 @@ static Str *net_origin(void *u, const char **why) {
 }
 static bool net_parse(void *u, const char *text, i64 len, const char **why) {
   if (memchr(text, 0, len)) *why = "it contains a zero byte";
-  else if (curl.url_set(u, U_URL, text, 0)) *why = "this is not a full URL, like `https://example.com/page`";
+  else if (curl.url_set(u, U_URL, text, U_PATH_AS_IS)) *why = "this is not a full URL, like `https://example.com/page`";
   return !*why;
 }
 /// Says why this Net does not talk to an origin.
@@ -252,8 +252,8 @@ static Lines *net_line(Lines *lines, Str *name, Str *value) {
   return l;
 }
 
-/// One request. `headers` is name, value, name, value. The result is status, body, name, value, ...
-static Str *net_raw(Net *n, Str *method, Str *url, struct As *headers, Str *body, struct As **out) {
+/// One request, or several when it follows redirects. `headers` is name, value, name, value. The result is status, body, name, value, ...
+static Str *net_raw(Net *n, Str *method, Str *url, struct As *headers, Str *body, bool follow, struct As **out) {
   static const char *methods[] = { "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS" };
   const char *why = curl_handle ? "the method must be GET, HEAD, POST, PUT, PATCH, DELETE or OPTIONS" : NO_CURL;
   for (int i = 0; i < 7; i++) if (curl_handle && !strcmp(method->d, methods[i])) why = 0;
@@ -273,18 +273,13 @@ static Str *net_raw(Net *n, Str *method, Str *url, struct As *headers, Str *body
   Str *origin = 0;
   Reply r = { str_alloc(0), As_new(16) };
   if (net_parse(u, url->d, url->len, &why)) origin = net_origin(u, &why);
-  bool moved = 0;
   i64 end = clock_ticks() / 1000000 + NET_MAX_MS;  // for all redirects together
   for (int hops = 0; !why; hops++) {
     if ((why = net_refuses(n, origin))) break;
     i64 left = end - clock_ticks() / 1000000;
     if (left <= 0) { why = "it took over 5 minutes"; break; }
     Lines *lines = 0;
-    for (i64 i = 0; i + 1 < headers->len; i += 2) {
-      // What was meant for one host is not for the next one: any header could hold a key.
-      if (moved && strncasecmp(headers->d[i]->d, "accept", 6) && !same_word(headers->d[i], "user-agent")) continue;
-      lines = net_line(lines, headers->d[i], headers->d[i + 1]);
-    }
+    for (i64 i = 0; i + 1 < headers->len; i += 2) lines = net_line(lines, headers->d[i], headers->d[i + 1]);
     for (i64 i = 0; i < n->names->len; i++) lines = net_line(lines, n->names->d[i], n->values->d[i]);
     lines = curl.slist_append(lines, "Expect:");
     if (!typed) lines = curl.slist_append(lines, "Content-Type:");
@@ -308,7 +303,7 @@ static Str *net_raw(Net *n, Str *method, Str *url, struct As *headers, Str *body
     curl.easy_getinfo(curl_handle, I_RESPONSE_CODE, &status);
     if (r.too_large) why = "the response is over 100 MB";
     else if (code) why = message[0] ? message : curl.easy_strerror(code);
-    if (why || !get || !(status == 301 || status == 302 || status == 303 || status == 307 || status == 308)) break;
+    if (why || !follow || !(status == 301 || status == 302 || status == 303 || status == 307 || status == 308)) break;
     curl.easy_getinfo(curl_handle, I_REDIRECT_URL, &next);
     if (!next) break;
     if (hops == NET_MAX_REDIRECTS) { why = "too many redirects"; break; }
@@ -317,7 +312,6 @@ static Str *net_raw(Net *n, Str *method, Str *url, struct As *headers, Str *body
     if (!to) break;
     if (!strncmp(origin->d, "https:", 6) && strncmp(to->d, "https:", 6)) why = "it redirects from `https` to plain `http`";
     else if (net_refuses(n, to)) why = "it redirects to a host that this Net does not allow";
-    moved |= !str_eq(origin, to);
     rel_s(origin);
     origin = to;
     r.body->len = 0;

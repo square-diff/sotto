@@ -1,4 +1,4 @@
-# Sotto language reference, version 0.3
+# Sotto language reference, version 0.4
 
 Sotto is a small, statically typed language that compiles to native code. It is meant for code
 that agents write and experienced developers review: the syntax is familiar, there is one way to
@@ -22,7 +22,7 @@ Its goals, and the mechanism behind each:
 - `else` goes on the same line as the `}` before it.
 - Identifiers: `[A-Za-z_][A-Za-z0-9_]*`. `_` alone discards a value.
 - Integers: `42`, `1_000`, `0xff`. Floats need digits on both sides of the dot: `1.5`, `2.0e-3`. Byte literals: `'a'` is the int 97.
-- Strings: `"..."` with escapes `\n \t \r \0 \\ \" \' \xHH`. A string may not contain a raw newline. `{expr}` interpolates; `{{` and `}}` are literal braces.
+- Strings: `"..."` with escapes `\n \t \r \0 \\ \" \' \xHH`. A string may not contain a raw newline. `{expr}` interpolates; strings in `expr` are written `"..."` or `\"...\"`; `{{` and `}}` are literal braces.
 - Keywords: `fn struct enum const use as test let var mut if else while for in match return break continue assert true false secret requires ensures invariant prove`.
 
 ## 2. Types
@@ -80,12 +80,13 @@ var y: [int] = []         // can
 y = [1, 2]
 y[0] = 5
 p.x += 1                  // += -= *= /= %=
-if a { } else if b { } else { }
+if a { } else if b { } else { }   // `else` may start a new line
+let z = if a { 1 } else { 2 }     // a value: one expression per branch, `else` needed
 while cond { }
 for i in 0..10 { }        // 0 to 9
 for x in xs { }           // array
 for k, v in m { }         // map
-match e { ... }
+match e { some(x) => f(x), none => return }   // arms: a block or one statement; commas and new lines are optional
 return x
 break
 continue
@@ -210,7 +211,7 @@ There is no global way to print, read a file, see the time or get random numbers
 fn main(io: Console, fs: Files) -> void! { ... }
 ```
 
-`main` takes each capability at most once, in any order, and returns `void`, `int` (exit code, 0 to 255) or `void!` (an error is printed to stderr and exits with 1).
+`main` takes each capability at most once, in any order, and returns `void`, `int` (exit code, 0 to 255) or `void!` (the text of an error is printed to stderr as it is, and the program exits with 1).
 
 | Capability | Methods |
 |---|---|
@@ -231,7 +232,7 @@ fn main(io: Console, fs: Files) -> void! { ... }
 - URLs must be `https`. Plain `http` works only to `localhost`, `127.0.0.1` and `[::1]`, or to an origin that was named with `http://`. A user name, a password or an IPv6 zone in a URL is refused.
 - `only(host)` gives a `Net` that talks to one origin: scheme, host and port. `api.example.com` stands for `https://api.example.com:443`. It can only narrow. `--allow Net=host` does the same for the whole program, and may be given for several hosts: `Net=a.com,Net=b.com`. The names are compared exactly; subdomains are other hosts. The limit is on names, not addresses: whoever controls the name decides which machine answers.
 - `with_header(name, value, d)` gives a `Net` that adds a header to every request. The value may be secret, and no method gives it back. It takes a `Declassify` because the value leaves the program, and works only on a `Net` with a single origin that is `https` or this machine. That host sees the value and could repeat it in a response, which is public.
-- `GET` and `HEAD` follow up to 10 redirects, each checked against the same limits, and never from `https` to `http`. Headers given to `send` are not passed on to another origin, except `user-agent` and those that start with `accept`. Other methods return the redirect as it is.
+- `get` follows up to 10 redirects, each checked against the same limits, and never from `https` to `http`. `send` returns a redirect as it is, whatever the method. The path is sent as written, `..` included.
 - `host`, `content-length`, `transfer-encoding`, `connection`, `expect`, `upgrade`, `te`, `trailer` and `proxy-…` cannot be set, and no header can hold a line break or be only spaces.
 - Certificates are always checked, with TLS 1.2 or later. There is no way to turn that off.
 - A request fails after 20 seconds without a connection, after 5 minutes in total, redirects included, or when the response is over 100 MB unpacked. There are no cookies. The proxy variables that curl reads, such as `https_proxy`, work, except for this machine.
@@ -275,6 +276,6 @@ Options go before the file. `--json` prints errors, test results, proofs and aud
 
 Compile errors look like `file:line:col: error: message` and exit with 1. Independent errors are all reported in one go.
 
-## 12. Not in 0.3
+## 12. Not in 0.4
 
 Generics, closures, methods on your own types, threads, HTTP servers and other network protocols, private module members, a package manager.

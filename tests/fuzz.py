@@ -70,8 +70,12 @@ def program(r):
             elif k < .72:
                 x, y = arrays if r.random() < .5 else arrays[::-1]
                 out.append(pad + "%s = %s" % (x, y))
-            elif k < .85:
+            elif k < .78:
                 out.append(pad + "n = %s" % value())
+            elif k < .85:
+                x, j = r.choice(arrays), index()
+                guarded = "if %s.len() > %s { %s[%s] } else { %s }" % (x, j, x, j, value())
+                out.append(pad + "n = " + (guarded if r.random() < .5 else "if %s { %s } else { %s }" % (cond(), value(), value())))
             else:
                 # An index that is right only if the condition says so.
                 out.append(pad + "if %s { t += zs[%s] }" % (cond(), r.choice(["n", value()])))

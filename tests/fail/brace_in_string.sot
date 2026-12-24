@@ -1,0 +1,4 @@
+// error: write `{{` for a literal brace
+fn f(s: str) -> bool {
+  return s.starts_with("{")
+}
