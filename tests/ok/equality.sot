@@ -1,0 +1,28 @@
+struct P { x: int, tags: [str] }
+enum T { Leaf, Node(T, int, T) }
+
+fn tree(n: int) -> T {
+  if n == 0 { return T.Leaf }
+  return T.Node(tree(n - 1), n, T.Leaf)
+}
+
+fn main(io: Console) {
+  io.print(str([1, 2] == [1, 2]))
+  io.print(str([[1], [2, 3]] == [[1], [2]]))
+  io.print(str(["a": 1, "b": 2] == ["b": 2, "a": 1]))
+  io.print(str(["a": 1] != ["a": 2]))
+  let a = P(x: 1, tags: ["q"])
+  var b = a
+  io.print(str(a == b))
+  b.tags.push("r")
+  io.print(str(a == b))
+  io.print(str(tree(5) == tree(5)))
+  io.print(str(tree(5) == tree(4)))
+  let e: int? = none
+  io.print(str(e == none))
+  io.print(str(some(3) == some(4)))
+  let xs: [float] = []
+  io.print(str(xs == []))
+  io.print("[{fixed(3.14159, 2)}] [{"ab".pad_left(4)}] [{"ab".pad_right(4)}] [{"abc".pad_left(2)}]")
+  assert a != b
+}

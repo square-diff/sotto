@@ -59,6 +59,13 @@ struct StructDef {
     pos: Pos,
     fields: Vec<(String, Ty)>,
 }
+/// Worked out once per struct: nested structs would otherwise be walked exponentially often.
+#[derive(Clone, Copy)]
+struct Facts {
+    size: u64,
+    counted: bool,
+    wipes: bool,
+}
 struct EnumDef {
     name: String,
     variants: Vec<(String, Vec<Ty>)>,
@@ -112,10 +119,13 @@ pub struct Gen<'a> {
     mods: &'a [Module],
     names: Vec<HashMap<String, Sym>>,
     structs: Vec<StructDef>,
+    facts: Vec<Option<Facts>>,
     enums: Vec<EnumDef>,
     fns: Vec<FnDef>,
     types: Vec<Ty>,
     seen: HashSet<Ty>,
+    /// Types that need a generated `==`.
+    equal: Vec<Ty>,
     strings: HashMap<Vec<u8>, usize>,
     string_defs: String,
     errors: Vec<Error>,
@@ -132,9 +142,10 @@ pub struct Gen<'a> {
     decl: Option<Local>,
 }
 
+const MAX_STRUCT: u64 = 64 * 1024;
 const BUILTINS: &[&str] = &[
     "str", "int", "float", "parse_int", "parse_float", "byte", "abs", "min", "max", "sqrt", "floor", "ceil", "sin",
-    "cos", "ln", "exp", "pow", "select", "panic", "some", "none", "ok", "err",
+    "cos", "ln", "exp", "pow", "fixed", "select", "panic", "some", "none", "ok", "err",
 ];
 const TYPE_NAMES: &[&str] =
     &["int", "float", "bool", "str", "void", "Console", "Files", "Env", "Clock", "Random", "Declassify"];
@@ -196,10 +207,12 @@ pub fn generate(mods: &[Module], testing: bool, files_dir: Option<&str>) -> Resu
         mods,
         names: vec![],
         structs: vec![],
+        facts: vec![],
         enums: vec![],
         fns: vec![],
         types: vec![],
         seen: HashSet::new(),
+        equal: vec![],
         strings: HashMap::new(),
         string_defs: String::new(),
         errors: vec![],
@@ -334,6 +347,16 @@ impl<'a> Gen<'a> {
         if !self.errors.is_empty() {
             return Err(None);
         }
+        self.facts = vec![None; self.structs.len()];
+        for i in 0..self.structs.len() {
+            if self.fact(i).size > MAX_STRUCT {
+                let pos = self.structs[i].pos;
+                self.report(pos, "this struct is over 64 KB; hold large parts in an array");
+            }
+        }
+        if !self.errors.is_empty() {
+            return Err(None);
+        }
 
         // Bodies.
         let mut code = String::new();
@@ -372,19 +395,25 @@ impl<'a> Gen<'a> {
                 match t {
                     Ty::Cap(c) if !is_mut && !caps.contains(&c) => {
                         caps.push(c);
-                        args.push(if c == Cap::Files { files.clone() } else { "0".into() });
+                        args.push(if c == Cap::Files { "files".into() } else { "0".to_string() });
                     }
                     _ => self.report(pos, "each parameter of `main` must be a different capability, such as `io: Console`"),
                 }
+            }
+            if caps.contains(&Cap::Files) {
+                writeln!(start, "  Files *files = {};", files).unwrap();
             }
             let call = format!("f{}({})", f, args.join(", "));
             match self.fns[f].ret.clone() {
                 Void => writeln!(start, "  {};", call).unwrap(),
                 Int => writeln!(start, "  i64 r = {};\n  if (r < 0 || r > 255) trap(\"main\", \"exit code must be 0 to 255\");\n  code = (int)r;", call).unwrap(),
                 Res(t) if *t == Void => {
-                    writeln!(start, "  struct Rv r = {};\n  if (r.err) {{ io_err(r.err); code = 1; }}", call).unwrap()
+                    writeln!(start, "  struct Rv r = {};\n  if (r.err) {{ io_err(r.err); rel_s(r.err); code = 1; }}", call).unwrap()
                 }
                 _ => self.report(pos, "`main` must return `void`, `int` or `void!`"),
+            }
+            if caps.contains(&Cap::Files) {
+                start += "  rel_F(files);\n";
             }
         } else if self.errors.is_empty() {
             self.report(Pos { file: 0, line: 1, col: 1 }, "no `fn main` in this file");
@@ -406,12 +435,18 @@ impl<'a> Gen<'a> {
         c += &self.type_defs();
         c += &protos;
         c += &code;
-        let files = caps.contains(&Cap::Files) as u8;
+        // What the kernel lets the program do on macOS. Reading a secret needs an ioctl on the terminal.
+        let mut profile = String::from("(version 1)(deny default)(allow sysctl-read)(allow file-ioctl)");
+        match files_dir {
+            _ if !caps.contains(&Cap::Files) => {}
+            Some(d) => write!(profile, "(allow file* (subpath \"{}\"))", d.replace('\\', "\\\\").replace('"', "\\\"")).unwrap(),
+            None => profile += "(allow file*)",
+        }
         let which = if testing { "  int which = argc > 1 ? atoi(argv[1]) : -1;\n" } else { "" };
         write!(
             c,
             "int main(int argc, char **argv) {{\n  int code = 0;\n  rt_start(argc, argv, {}, {});\n{}{}  rt_flush();\n  return code;\n}}\n",
-            files, self.has_secrets as u8, which, start
+            c_string(profile.as_bytes()), self.has_secrets as u8, which, start
         )
         .unwrap();
         self.uses.sort_by_key(|u| (u.0.file, u.0.line, u.0.col));
@@ -430,6 +465,28 @@ impl<'a> Gen<'a> {
         if matches!(name, "none" | "some" | "ok" | "err") {
             self.report(pos, format!("`{}` is a built-in name", name));
         }
+    }
+
+    fn fact(&mut self, i: usize) -> Facts {
+        if let Some(f) = self.facts[i] {
+            return f;
+        }
+        let mut all = Facts { size: 0, counted: false, wipes: false };
+        for f in self.structs[i].fields.clone() {
+            let mut inner = &f.1;
+            while let Opt(t) | Res(t) = inner {
+                inner = t;
+                all.size += 8;
+            }
+            if let Struct(j) = inner {
+                all.size = all.size.saturating_add(self.fact(*j).size);
+            }
+            all.size = all.size.saturating_add(8);
+            all.counted |= self.counted(&f.1);
+            all.wipes |= self.wipes(&f.1);
+        }
+        self.facts[i] = Some(all);
+        all
     }
 
     fn contains_itself(&self, t: &Ty, path: &mut Vec<usize>) -> bool {
@@ -491,10 +548,7 @@ impl<'a> Gen<'a> {
                 None => return fail(*pos, format!("unknown module `{}`", a)),
             },
             TyEx::Secret(t, pos) => match self.ty(t)? {
-                t @ (Int | Bool | Str) => {
-                    self.has_secrets = true;
-                    Secret(Box::new(t))
-                }
+                t @ (Int | Bool | Str) => Secret(Box::new(t)),
                 _ => return fail(*pos, "only `int`, `bool` and `str` can be secret"),
             },
             TyEx::Arr(t) => Arr(Box::new(self.ty(t)?)),
@@ -503,7 +557,7 @@ impl<'a> Gen<'a> {
                 Secret(_) => return fail(*pos, "a map key cannot be secret"),
                 _ => return fail(*pos, "a map key must be `int` or `str`"),
             },
-            TyEx::Opt(t, _) => Opt(Box::new(self.ty(t)?)),
+            TyEx::Opt(t) => Opt(Box::new(self.ty(t)?)),
             TyEx::Res(t) => match &**t {
                 TyEx::Name(None, n, _) if n == "void" => Res(Box::new(Void)),
                 t => Res(Box::new(self.ty(t)?)),
@@ -554,7 +608,7 @@ impl<'a> Gen<'a> {
             Struct(i) => format!("T{}_", i),
             Enum(i) => format!("E{}_", i),
             Ty::Cap(Cap::Files) => "F".into(),
-            Ty::Cap(_) => "c".into(),
+            Ty::Cap(c) => format!("c{}", *c as u8),
             Bad => unreachable!("bad type survived checking"),
         }
     }
@@ -586,6 +640,7 @@ impl<'a> Gen<'a> {
         if self.seen.contains(t) {
             return;
         }
+        self.has_secrets |= is_secret(t);
         match t {
             Opt(x) | Res(x) => self.need(x),
             Struct(i) => {
@@ -621,7 +676,7 @@ impl<'a> Gen<'a> {
             Str | Arr(_) | Map(..) | Res(_) | Ty::Cap(Cap::Files) => true,
             Enum(i) => !self.simple_enum(*i),
             Secret(t) | Opt(t) => self.counted(t),
-            Struct(i) => self.structs[*i].fields.iter().any(|f| self.counted(&f.1)),
+            Struct(i) => self.facts[*i].map_or(false, |f| f.counted),
             _ => false,
         }
     }
@@ -631,7 +686,7 @@ impl<'a> Gen<'a> {
         match t {
             Secret(t) => **t != Str,
             Opt(t) | Res(t) => self.wipes(t),
-            Struct(i) => self.structs[*i].fields.iter().any(|f| self.wipes(&f.1)),
+            Struct(i) => self.facts[*i].map_or(false, |f| f.wipes),
             _ => false,
         }
     }
@@ -766,7 +821,86 @@ impl<'a> Gen<'a> {
             }
         }
         // Array, map and enum bodies are complete here, which the release functions need.
-        out + &fns
+        out + &fns + &self.equal_defs()
+    }
+
+    /// Whether `==` works: no secret, capability or `void` anywhere inside.
+    fn comparable(&self, t: &Ty, seen: &mut Vec<Ty>) -> bool {
+        if seen.contains(t) {
+            return true;
+        }
+        seen.push(t.clone());
+        match t {
+            Int | Float | Bool | Str => true,
+            Arr(t) | Opt(t) => self.comparable(t, seen),
+            Map(_, v) => self.comparable(v, seen),
+            Struct(i) => self.structs[*i].fields.iter().all(|f| self.comparable(&f.1, seen)),
+            Enum(i) => self.enums[*i].variants.iter().all(|v| v.1.iter().all(|t| self.comparable(t, seen))),
+            _ => false,
+        }
+    }
+
+    /// C text comparing two values of a comparable type.
+    fn equals(&mut self, t: &Ty, a: &str, b: &str) -> String {
+        match t {
+            Int | Float | Bool => format!("({} == {})", a, b),
+            Enum(i) if self.simple_enum(*i) => format!("({} == {})", a, b),
+            Str => format!("str_eq({}, {})", a, b),
+            _ => {
+                if !self.equal.contains(t) {
+                    self.equal.push(t.clone());
+                }
+                format!("eq_{}({}, {})", self.id(t), a, b)
+            }
+        }
+    }
+
+    fn equal_defs(&mut self) -> String {
+        let (mut protos, mut out) = (String::new(), String::new());
+        let mut n = 0;
+        // Each body can ask for more types.
+        while let Some(t) = self.equal.get(n).cloned() {
+            n += 1;
+            let body = match &t {
+                Arr(x) => {
+                    let same = self.equals(x, "a->d[i]", "b->d[i]");
+                    format!("if (a->len != b->len) return 0;\n  for (i64 i = 0; i < a->len; i++) if (!{}) return 0;\n  return 1;", same)
+                }
+                Map(_, v) => {
+                    let (id, vc) = (self.id(&t), self.ctype(v));
+                    let same = self.equals(v, "a->e[i].v", "*p");
+                    format!(
+                        "if (a->len != b->len) return 0;\n  for (i64 i = 0; i < a->used; i++) if (a->e[i].live) {{\n    \
+                         {} *p = {}_get(b, a->e[i].k);\n    if (!p || !{}) return 0;\n  }}\n  return 1;",
+                        vc, id, same
+                    )
+                }
+                Opt(x) => format!("return a.has == b.has && (!a.has || {});", self.equals(x, "a.v", "b.v")),
+                Struct(i) => {
+                    let mut s = "return 1".to_string();
+                    for (j, f) in self.structs[*i].fields.clone().iter().enumerate() {
+                        s += " && ";
+                        s += &self.equals(&f.1, &format!("a.f{}", j), &format!("b.f{}", j));
+                    }
+                    s + ";"
+                }
+                Enum(i) => {
+                    let mut s = "if (a->tag != b->tag) return 0;\n".to_string();
+                    for (j, v) in self.enums[*i].variants.clone().iter().enumerate() {
+                        for (k, t) in v.1.iter().enumerate() {
+                            let same = self.equals(t, &format!("a->v{}.a{}", j, k), &format!("b->v{}.a{}", j, k));
+                            writeln!(s, "  if (a->tag == {} && !{}) return 0;", j, same).unwrap();
+                        }
+                    }
+                    s + "  return 1;"
+                }
+                _ => unreachable!("not a comparable type"),
+            };
+            let head = format!("static bool eq_{}({1} a, {1} b)", self.id(&t), self.ctype(&t));
+            writeln!(protos, "{};", head).unwrap();
+            writeln!(out, "{} {{\n  {}\n}}", head, body).unwrap();
+        }
+        protos + &out
     }
 
     // ------------------------------------------------------------ emitting
@@ -989,7 +1123,10 @@ impl<'a> Gen<'a> {
             Sk::Assign { place, op, e } => self.assign(place, *op, e)?,
             Sk::Expr(e) => {
                 let op = self.mutating(e, None)?;
-                if op.ty != Void {
+                // `xs.pop()` and `m.remove(k)` are worth doing for their effect alone.
+                let effect = matches!(&e.k, Ex::Call(f, _) if matches!(&f.k, Ex::Field(b, n)
+                    if n == "pop" || n == "remove" && matches!(self.peek_type(b), Some(Map(..)))));
+                if op.ty != Void && !effect {
                     let t = self.show(&op.ty);
                     let hint = if matches!(op.ty, Res(_)) { "add `?` to pass the error on, handle it with `match`, or " } else { "" };
                     return fail(e.pos, format!("this `{}` is unused; {}write `let _ = ...` to discard it", t, hint));
@@ -1082,6 +1219,26 @@ impl<'a> Gen<'a> {
                     self.put("continue;");
                 }
                 return Ok(true);
+            }
+            Sk::Assert(E { pos, k: Ex::Bin(op @ ("==" | "!=" | "<" | "<=" | ">" | ">="), a, b) }) => {
+                let x = self.expr(a, None)?;
+                let y = self.expr(b, Some(&x.ty))?;
+                let r = self.binary(op, x.clone(), y.clone(), *pos)?;
+                if r.ty != Bool {
+                    return fail(*pos, "a secret cannot decide `assert`; reveal it with `Declassify`");
+                }
+                self.put(format!("if (UNLIKELY(!{})) {{", r.c));
+                self.scopes.push(Scope::default());
+                let at = self.at(s.pos);
+                // Say what the two sides were, when they have a text form.
+                if [&x.ty, &y.ty].iter().all(|t| matches!(t, Int | Float | Bool | Str)) {
+                    let (x, y) = (self.text(x, a.pos)?, self.text(y, b.pos)?);
+                    let (head, op) = (self.literal(b"assertion failed: "), self.literal(format!(" {} ", op).as_bytes()));
+                    self.put(format!("trap_str({}, str_join(4, (Str *[]){{ {}, {}, {}, {} }}));", at, head, x.c, op, y.c));
+                } else {
+                    self.put(format!("trap({}, \"assertion failed\");", at));
+                }
+                self.close(true);
             }
             Sk::Assert(e) => {
                 let c = self.condition(e, "`assert`")?;
@@ -1199,8 +1356,31 @@ impl<'a> Gen<'a> {
         self.scopes.iter().rev().find_map(|s| s.vars.iter().rev().find(|v| v.name == n))
     }
 
-    /// The C lvalue of something that is about to change. Shared arrays on the way are copied first.
+    /// The C lvalue of something that is about to change.
     fn place(&mut self, e: &E) -> R<(String, Ty)> {
+        let mut indexes = vec![];
+        self.place_indexes(e, &mut indexes)?;
+        self.place_at(e, &indexes)
+    }
+
+    /// Evaluates the array indexes in a place, outermost first.
+    fn place_indexes(&mut self, e: &E, out: &mut Vec<String>) -> R<()> {
+        match &e.k {
+            Ex::Field(b, _) => self.place_indexes(b, out),
+            Ex::Index(b, i) => {
+                self.place_indexes(b, out)?;
+                if let Some(Arr(_)) = self.peek_type(b) {
+                    let i = self.expect_index(i)?;
+                    out.push(self.temp(&Int, &i.c));
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Shared arrays on the way are copied first.
+    fn place_at(&mut self, e: &E, indexes: &[String]) -> R<(String, Ty)> {
         match &e.k {
             Ex::Var(n) => match self.local(n).cloned() {
                 Some(l) if l.ty == Bad => fail(e.pos, ""),
@@ -1209,16 +1389,15 @@ impl<'a> Gen<'a> {
                 None => fail(e.pos, format!("unknown variable `{}`{}", n, self.suggest(n))),
             },
             Ex::Field(b, n) => {
-                let (c, t) = self.place(b)?;
+                let (c, t) = self.place_at(b, indexes)?;
                 let (i, t) = self.field(&t, n, e.pos)?;
                 Ok((format!("{}.f{}", c, i), t))
             }
-            Ex::Index(b, i) => {
-                let (c, t) = self.place(b)?;
+            Ex::Index(b, _) => {
+                let (i, before) = indexes.split_last().map_or(("", indexes), |(i, b)| (&i[..], b));
+                let (c, t) = self.place_at(b, before)?;
                 match t {
                     Arr(t) => {
-                        let i = self.expect_index(i)?;
-                        let i = self.temp(&Int, &i.c);
                         let id = self.id(&Arr(t.clone()));
                         self.put(format!("{0} = {1}_unique({0});", c, id));
                         self.trap_if(&format!("(u64){} >= (u64){}->len", i, c), e.pos, "index out of range");
@@ -1508,7 +1687,7 @@ impl<'a> Gen<'a> {
                         let c = self.temp(&Int, &format!("-{}", x.c));
                         plain(c, Int)
                     }
-                    ("-", Float) => plain(format!("(-{})", x.c), Float),
+                    ("-", Float) => plain(format!("(-({}))", x.c), Float),
                     ("-", t) if *t == sec(Int) => plain(format!("((i64)(0 - (u64){}))", x.c), t.clone()),
                     ("!", t) if *bare(t) == Bool => plain(format!("((bool)({} ^ 1))", x.c), t.clone()),
                     ("~", t) if *bare(t) == Int => plain(format!("(~{})", x.c), t.clone()),
@@ -1534,7 +1713,8 @@ impl<'a> Gen<'a> {
             }
             Ex::Bin(op, a, b) => {
                 let x = self.expr(a, None)?;
-                let y = self.expr(b, None)?;
+                // Gives `x == none` and `xs == []` a type.
+                let y = self.expr(b, if matches!(*op, "==" | "!=") { Some(&x.ty) } else { None })?;
                 self.binary(op, x, y, pos)
             }
             Ex::Arr(all) => {
@@ -1839,7 +2019,11 @@ impl<'a> Gen<'a> {
                     let c = self.temp(&Bool, &format!("str_cmp({}, {}) {} 0", x, y, op));
                     return plain(c, Bool);
                 }
-                Enum(i) if eq && self.simple_enum(*i) => return plain(format!("({} {} {})", x, op, y), Bool),
+                _ if eq && a.ty == b.ty && self.comparable(&at, &mut vec![]) => {
+                    let same = self.equals(&at, x, y);
+                    let c = self.temp(&Bool, &format!("{} {} 1", same, op));
+                    return plain(c, Bool);
+                }
                 _ => {}
             }
         }
@@ -1851,7 +2035,7 @@ impl<'a> Gen<'a> {
             (Str, _) | (_, Str) if op == "+" && at != bt => "; convert it with `str(...)` or use \"{x}\"",
             (Opt(_), _) | (_, Opt(_)) => "; unwrap the optional with `??`, `?` or `match`",
             (Res(_), _) | (_, Res(_)) => "; unwrap the result with `?`, `??` or `match`",
-            (Enum(_), Enum(_)) => "; use `match`",
+            _ if eq && at == bt => "; it holds a secret, a result or a capability",
             _ => "",
         };
         fail(pos, format!("`{}` does not work on `{}` and `{}`{}", op, self.show(&a.ty), self.show(&b.ty), hint))
@@ -1990,13 +2174,15 @@ impl<'a> Gen<'a> {
                         if args.iter().enumerate().any(|(m, b)| m != n && mentions(&b.e, root)) {
                             return fail(a.e.pos, format!("`{}` is passed as `mut`, so no other argument may use it", root));
                         }
-                        places.push((n, a, t));
+                        let mut indexes = vec![];
+                        self.place_indexes(&a.e, &mut indexes)?;
+                        places.push((n, a, t, indexes));
                     } else {
                         cs[n] = self.expect(&a.e, t)?.c;
                     }
                 }
-                for (n, a, t) in places {
-                    let (c, pt) = self.place(&a.e)?;
+                for (n, a, t, indexes) in places {
+                    let (c, pt) = self.place_at(&a.e, &indexes)?;
                     if pt != *t {
                         return fail(a.e.pos, format!("expected exactly `{}` for a `mut` parameter, found `{}`", self.show(t), self.show(&pt)));
                     }
@@ -2050,7 +2236,7 @@ impl<'a> Gen<'a> {
         let count = match n {
             "ok" if want == Some(&Res(Box::new(Void))) => 0,
             "none" => return fail(pos, "`none` takes no parentheses"),
-            "min" | "max" | "pow" => 2,
+            "min" | "max" | "pow" | "fixed" => 2,
             "select" => 3,
             _ => 1,
         };
@@ -2142,6 +2328,11 @@ impl<'a> Gen<'a> {
                 let b = self.expect(&args[1].e, &Float)?;
                 plain(format!("pow({}, {})", op.c, b.c), Float)
             }
+            ("fixed", Float) => {
+                let b = self.expect(&args[1].e, &Int)?;
+                self.trap_if(&format!("(u64){} > 100", b.c), pos, "digits must be 0 to 100");
+                Ok(self.made(Str, &format!("str_fixed({}, {})", op.c, b.c)))
+            }
             ("panic", Str) => {
                 let at = self.at(pos);
                 self.put(format!("trap_str({}, {});", at, op.c));
@@ -2191,7 +2382,7 @@ impl<'a> Gen<'a> {
         let strs = Arr(Box::new(Str));
         let list = match &recv.ty {
             Ty::Cap(c) => cap_methods(*c),
-            Str => "len find contains starts_with ends_with split replace trim lower upper",
+            Str => "len find contains starts_with ends_with split replace trim lower upper pad_left pad_right",
             Secret(t) if **t == Str => "len",
             Arr(t) if **t == Str => "len push pop sort join",
             Arr(_) => "len push pop sort",
@@ -2219,6 +2410,7 @@ impl<'a> Gen<'a> {
         let types: Vec<Ty> = match (&recv.ty, n) {
             (_, "len" | "trim" | "lower" | "upper" | "keys") => vec![],
             (Str, "replace") => vec![Str, Str],
+            (Str, "pad_left" | "pad_right") => vec![Int],
             (Str, _) | (_, "join") => vec![Str],
             (Map(k, _), "has") => vec![(**k).clone()],
             // `push`, `pop`, `sort` or `remove` on something that is not a variable.
@@ -2241,6 +2433,7 @@ impl<'a> Gen<'a> {
                 self.trap_if(&format!("{}->len == 0", a[0]), pos, "empty pattern");
                 Ok(self.made(Str, &format!("str_replace({}, {}, {})", r, a[0], a[1])))
             }
+            (Str, "pad_left" | "pad_right") => Ok(self.made(Str, &format!("str_pad({}, {}, {})", r, a[0], (n == "pad_left") as u8))),
             (Str, _) => Ok(self.made(Str, &format!("str_{}({})", n, r))),
             (Arr(_), "join") => Ok(self.made(Str, &format!("str_concat({}, {})", r, a[0]))),
             (Map(k, v), "has") => {

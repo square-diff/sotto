@@ -1,0 +1,7 @@
+fn main(io: Console) {
+  var xs = ["a", "b" + "c"]
+  xs.pop()
+  var m = ["k": xs, "j": xs]
+  m.remove("k")
+  io.print("{xs.len()} {m.len()}")
+}

@@ -1,0 +1,21 @@
+fn make(n: int, seed: float) -> [[float]] {
+  var m = [[0.0; n]; n]
+  for i in 0..n {
+    for j in 0..n { m[i][j] = seed * float(i - j) * float(i + j) }
+  }
+  return m
+}
+
+fn main(io: Console) {
+  let n = 600
+  let a = make(n, 0.5)
+  let b = make(n, 0.25)
+  var c = [[0.0; n]; n]
+  for i in 0..n {
+    for k in 0..n {
+      let x = a[i][k]
+      for j in 0..n { c[i][j] += x * b[k][j] }
+    }
+  }
+  io.print(str(c[n / 2][n / 2]))
+}

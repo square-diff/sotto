@@ -1,0 +1,19 @@
+enum Tree { Leaf, Node(Tree, Tree) }
+
+fn build(depth: int) -> Tree {
+  if depth == 0 { return Tree.Node(Tree.Leaf, Tree.Leaf) }
+  return Tree.Node(build(depth - 1), build(depth - 1))
+}
+
+fn count(t: Tree) -> int {
+  match t {
+    Leaf => return 0
+    Node(l, r) => return 1 + count(l) + count(r)
+  }
+}
+
+fn main(io: Console) {
+  var total = 0
+  for i in 0..100 { total += count(build(16)) }
+  io.print(str(total))
+}

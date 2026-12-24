@@ -5,7 +5,7 @@ use gen::{Cap, Module, Output, CAPS};
 use std::collections::HashMap;
 use std::io::Write;
 use std::os::unix::{fs::DirBuilderExt, process::ExitStatusExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{exit, Command, Stdio};
 use syntax::{Error, Item, Pos};
 
@@ -39,12 +39,39 @@ struct Sources {
     mods: Vec<Module>,
     text: Vec<Vec<u8>>,
     seen: HashMap<PathBuf, usize>,
+    /// Directory of the first file; every other module must live inside it.
+    root: PathBuf,
 }
 
+const OUTSIDE: &str = "a module must live in or below the directory of the file being compiled";
+
 impl Sources {
+    /// Judges a path by its text alone, so that not even the existence of an outside file shows.
+    fn escapes(&self, path: &Path) -> bool {
+        let base = Path::new(&self.mods[0].file).parent().unwrap();
+        let mut depth = 0;
+        for c in path.strip_prefix(base).unwrap_or(path).components() {
+            match c {
+                Component::ParentDir => depth -= 1,
+                Component::Normal(_) => depth += 1,
+                _ => {}
+            }
+            if depth < 0 {
+                return true;
+            }
+        }
+        false
+    }
+
     fn load(&mut self, shown: &Path, builtin: Option<&str>, from: Pos) -> Result<usize, Error> {
         let err = |e: std::io::Error| Error { pos: from, msg: format!("cannot read `{}`: {}", shown.display(), e) };
         let key = if builtin.is_some() { shown.to_path_buf() } else { shown.canonicalize().map_err(err)? };
+        if self.mods.is_empty() {
+            self.root = key.parent().unwrap().to_path_buf();
+        }
+        if builtin.is_none() && !key.starts_with(&self.root) {
+            return syntax::fail(from, OUTSIDE);
+        }
         if let Some(i) = self.seen.get(&key) {
             return Ok(*i);
         }
@@ -69,6 +96,8 @@ impl Sources {
                     }
                 } else if builtin.is_some() || Path::new(path).is_absolute() {
                     return syntax::fail(*pos, "a module path must be relative to this file");
+                } else if self.escapes(&shown.parent().unwrap().join(path)) {
+                    return syntax::fail(*pos, OUTSIDE);
                 } else {
                     self.load(&shown.parent().unwrap().join(path), None, *pos)?
                 };
@@ -128,6 +157,9 @@ fn cc(c: &str, out: &Path) {
     cmd.args(["-std=gnu11", "-O2", "-w", "-fno-strict-aliasing", "-ffp-contract=off", "-fstack-protector-strong"]);
     if cfg!(target_os = "macos") {
         cmd.arg("-fbracket-depth=4096");
+    } else {
+        // Large frames must touch every page, so they cannot jump over the guard page. On by default on macOS.
+        cmd.arg("-fstack-clash-protection");
     }
     cmd.args(["-x", "c", "-", "-o"]).arg(out).arg("-lm").stdin(Stdio::piped());
     let mut child = cmd.spawn().unwrap_or_else(|e| die(format!("cannot run the C compiler `cc`: {}", e)));

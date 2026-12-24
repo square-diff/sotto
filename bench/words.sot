@@ -1,0 +1,13 @@
+// Counts pseudo-random word-like keys in a map.
+fn main(io: Console) {
+  var counts: [str: int] = [:]
+  var x = 42
+  for i in 0..5_000_000 {
+    x = (x * 1103515245 + 12345) % 2147483648
+    let key = "w{x / 65536 % 20000}"
+    counts[key] = (counts[key] ?? 0) + 1
+  }
+  var top = 0
+  for k, v in counts { top = max(top, v) }
+  io.print("{counts.len()} {top}")
+}

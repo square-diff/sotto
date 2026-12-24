@@ -43,6 +43,7 @@ fn main(io: Console, fs: Files, env: Env) -> void! {
 }
 
 test "area of nothing" { assert area(Shape.Empty) == 0.0 }
+test "secrets can be tested" (d: Declassify) { assert d.reveal(sha.hex("abc")).starts_with("616263") }
 ```
 
 ## Rules that differ
@@ -52,13 +53,14 @@ test "area of nothing" { assert area(Shape.Empty) == 0.0 }
 - `let` is fixed, `var` can change. There is no `let mut`. Parameters are fixed: copy to a `var`,
   or take `x: mut T` and call with `f(mut x)`.
 - Everything is a value. `var b = a` is a copy, made lazily, so it is cheap.
-- `io.print` takes one `str`: use `"{x}"` or `str(x)`. Any expression fits in the braces. `{{` is a literal brace.
+- `io.print` takes one `str`: use `"{x}"` or `str(x)`. Any expression fits in the braces. Literal braces are `{{` and `}}`.
+  `str(1.0)` is `1.0`; use `fixed(x, 2)` for a set number of decimals.
 - Struct literal: `Item(name: "x", ...)`, all fields named. Enum value: `Shape.Rect(1.0, 2.0)`. Pattern: `Rect(w, h)`.
 - `m[k]` on a map is `V?`. Unwrap with `??`. There is no `m[k] += 1`. To change a stored value:
   `var v = m[k] ?? []`, change `v`, then `m[k] = v`.
-- `xs.push(v)`, `xs.pop()`, `xs.sort()`, `m.remove(k)` and `f(mut x)` must be the whole statement or
-  the whole right side of `let`, `=`, `return` or `match` (a trailing `?` or `??` is fine), never inside a larger expression.
-- Results and other values cannot be ignored: `f()?`, `match`, `f() ?? ...`, or `let _ = f()`.
+- `xs.push(v)`, `xs.pop()`, `xs.sort()`, `m.remove(k)` and `f(mut x)` must stand alone: a whole
+  statement, or the whole right side of `let`, `=`, `return` or `match` (a trailing `?` or `??` is fine), never inside a larger expression.
+- Results and other values (except from `pop` and `remove`) cannot be ignored: `f()?`, `match`, `f() ?? ...`, or `let _ = f()`.
 - `a ?? b`: `b` may be `return ...`, `break`, `continue` or `panic("...")`. On a `T!` it drops the error; use `match` to see it.
 - `?` returns early: results in functions returning `U!`, optionals in functions returning `U?`.
 - No int/float mixing: `float(n)`, `int(x)`. Overflow, bad index, division by zero stop the program.
@@ -66,19 +68,21 @@ test "area of nothing" { assert area(Shape.Empty) == 0.0 }
 - `if` and `match` are statements, not expressions: declare a `var` first and assign to it.
 - `match` works on enums, `some(x)`/`none`, `ok(x)`/`err(msg)`. For ints and strings use `if`. For `void!` write `ok => ...`.
 - Operators go at the end of a line, not the start of the next. `} else {` on one line.
+- `==` compares whole values, arrays, maps, structs and enums included: `assert xs == [1, 2]`, `x == none`.
 - `s[i]` is a byte (`int`); compare with `'a'`. `byte(n)` makes a one-byte string.
 - `none`, `[]`, `[:]` and `err(...)` need a known type: `var xs: [int] = []`.
 - Comments are `//`. No semicolons needed. No recursion inside a struct except through an array, map or enum.
 
 ## Built in
 
-Functions: `str int float parse_int parse_float byte abs min max sqrt floor ceil sin cos ln exp pow select panic some none ok err`
+Functions: `str(x) int(f) float(n) parse_int(s) -> int? parse_float(s) -> float? fixed(f, decimals) -> str
+byte(n) -> str abs min max sqrt floor ceil sin cos ln exp pow(a, b) select panic(msg) some none ok err`
 
 | On | Methods |
 |---|---|
-| `str` | `len find contains starts_with ends_with split replace trim lower upper`, `s[a..b]`, `+` |
-| `[T]` | `len push pop sort` (`sort` for `int float str`), `join(sep)` on `[str]`, `xs[a..b]`, `[0; n]` |
-| `[K: V]` | `len has keys remove`, insertion order; `K` is `int` or `str` |
+| `str` | `len()`, `find(sub) -> int?`, `contains(sub)`, `starts_with(p)`, `ends_with(p)`, `split(sep) -> [str]`, `replace(a, b)`, `trim()`, `lower()`, `upper()`, `pad_left(n)`, `pad_right(n)`, `s[a..b]`, `+` |
+| `[T]` | `len()`, `push(v)`, `pop() -> T?`, `sort()` in place for `int float str`, `join(sep)` on `[str]`, `xs[a..b]`, `[0; n]` |
+| `[K: V]` | `len()`, `has(k)`, `keys() -> [K]`, `remove(k) -> V?`, insertion order; `K` is `int` or `str` |
 | `Console` | `print(s) write(s) error(s) read_line() -> str? read_secret() -> secret str?` |
 | `Files` | `read(p) -> str!`, `read_secret(p) -> secret str!`, `write(p, s)`, `append(p, s)`, `remove(p)`, `make_dir(p)` (all `void!`), `exists(p) -> bool`, `list(p) -> [str]!`, `only(dir) -> Files!`, `readonly() -> Files` |
 | `Env` | `args() -> [str]` (no program name), `get(name) -> str?`, `secret(name) -> secret str?` |

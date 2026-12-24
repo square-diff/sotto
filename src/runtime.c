@@ -260,6 +260,20 @@ static Str *str_float(double x) {
   if (!strpbrk(b, ".e")) strcat(b, ".0");
   return str_new(b, strlen(b));
 }
+static Str *str_fixed(double x, i64 digits) {
+  char b[512];
+  return str_new(b, snprintf(b, sizeof b, "%.*f", (int)digits, x));
+}
+/// Fills with spaces up to `n` bytes.
+static Str *str_pad(Str *s, i64 n, bool left) {
+  if (n <= s->len) return ret_s(s);
+  Str *t = str_alloc(n);
+  memset(t->d, ' ', n);
+  memcpy(t->d + (left ? n - s->len : 0), s->d, s->len);
+  t->d[n] = 0;
+  t->len = n;
+  return t;
+}
 static Str *str_bool(bool b) { return b ? str_new("true", 4) : str_new("false", 5); }
 static Str *str_byte(i64 n) {
   char c = (char)n;
@@ -603,7 +617,7 @@ static Files *files_in(const char *dir) {
 int sandbox_init(const char *profile, uint64_t flags, char **error);
 #endif
 
-static void rt_start(int argc, char **argv, bool files, bool secrets) {
+static void rt_start(int argc, char **argv, const char *profile, bool secrets) {
   main_argc = argc;
   main_argv = argv;
   struct rlimit none = { 0, 0 };
@@ -622,8 +636,7 @@ static void rt_start(int argc, char **argv, bool files, bool secrets) {
 #endif
   // A second wall behind the type checker. It fails when the program is already sandboxed, which is fine.
   char *err;
-  sandbox_init(files ? "(version 1)(deny default)(allow file*)(allow sysctl-read)"
-                     : "(version 1)(deny default)(allow sysctl-read)", 0, &err);
+  sandbox_init(profile, 0, &err);
 #endif
 }
 static void rt_flush(void) {

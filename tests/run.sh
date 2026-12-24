@@ -5,11 +5,14 @@ root=$(cd "$(dirname "$0")/.." && pwd) || exit 1
 cd "$root" || exit 1
 S=$root/target/release/sotto
 if [ "$1" != --one ]; then
-  [ $# -gt 0 ] || set -- tests/ok/*.sot tests/fail/*.sot tests/trap/*.sot std/*.sot examples/*.sot
+  all=
+  [ $# -gt 0 ] || all=1
+  [ -z "$all" ] || set -- tests/ok/*.sot tests/fail/*.sot tests/trap/*.sot std/*.sot examples/*.sot
   out=$(printf '%s\n' "$@" | xargs -P 8 -n 1 "$root/tests/run.sh" --one)
   [ -z "$out" ] || echo "$out"
   bad=$(echo "$out" | grep -c '^FAIL')
   echo "$(($# - bad)) of $# passed"
+  [ -z "$all" ] || python3 tests/cli.py || bad=1
   [ "$bad" = 0 ]
   exit
 fi

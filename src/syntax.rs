@@ -295,7 +295,7 @@ pub enum TyEx {
     Secret(Box<TyEx>, Pos),
     Arr(Box<TyEx>),
     Map(Box<TyEx>, Box<TyEx>, Pos),
-    Opt(Box<TyEx>, Pos),
+    Opt(Box<TyEx>),
     Res(Box<TyEx>),
 }
 
@@ -602,9 +602,9 @@ impl Parser {
                     return fail(pos, "nested too deeply");
                 }
                 if p.eat("?") {
-                    t = TyEx::Opt(Box::new(t), pos);
+                    t = TyEx::Opt(Box::new(t));
                 } else if p.eat("??") {
-                    t = TyEx::Opt(Box::new(TyEx::Opt(Box::new(t), pos)), pos);
+                    t = TyEx::Opt(Box::new(TyEx::Opt(Box::new(t))));
                 } else if p.eat("!") {
                     t = TyEx::Res(Box::new(t));
                 } else {

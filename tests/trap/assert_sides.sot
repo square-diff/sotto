@@ -1,0 +1,2 @@
+// trap: assertion failed: 3 == 4
+fn main() { assert 1 + 2 == 4 }

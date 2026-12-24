@@ -66,9 +66,11 @@ test "area of empty" { assert area(Shape.Empty) == 0.0 }
 test "uses secrets" (d: Declassify) { ... }
 ```
 
+Module files must live in or below the directory of the file being compiled.
+
 A test may take only `Declassify`. `sotto test` runs the tests of the file it is given, not those of imported modules.
 
-Declarations may appear in any order. Fields and variants are separated by commas or newlines. Every top-level name in a module must be unique, and may not reuse a built-in type or function name. A struct may not contain itself directly or through `?`, `!` or another struct; go through an array, a map or an enum. Everything in a module can be used by its importers.
+Declarations may appear in any order. Fields and variants are separated by commas or newlines. Every top-level name in a module must be unique, and may not reuse a built-in type or function name. A struct may not exceed 64 KB, not counting what its strings, arrays, maps and enums point to. It may not contain itself directly or through `?`, `!` or another struct; go through an array, a map or an enum. Everything in a module can be used by its importers.
 
 ## 4. Statements
 
@@ -87,14 +89,14 @@ match e { ... }
 return x
 break
 continue
-assert cond               // always checked
+assert cond               // always checked; a failed comparison prints both sides
 ```
 
 - Conditions must be `bool`, with no parentheses needed.
 - A name may not be declared twice in one block. Inner blocks may shadow.
 - Loop variables and match bindings cannot be changed.
 - `for` walks the collection as it was when the loop started.
-- An expression can stand alone as a statement only if its type is `void`. Use `let _ = f()` to discard a value on purpose.
+- An expression can stand alone as a statement only if its type is `void`, or if it is `xs.pop()` or `m.remove(k)`. Use `let _ = f()` to discard a value on purpose.
 - A function with a return type must return on every path. That includes `void!`, which ends with `return ok()`.
 - In an assignment the right side is evaluated first, then the indexes in the target.
 - The bounds of a range are evaluated once.
@@ -134,7 +136,7 @@ Operands evaluate left to right. `&&`, `||` and `??` evaluate the right side onl
 - Integer `+ - * / %` and negation trap on overflow and on division by zero. `/` truncates toward zero, and `%` takes the sign of the left side. `+% -% *%` wrap instead.
 - `<<` drops high bits. `>>` keeps the sign. The shift amount must be 0 to 63, or the program traps.
 - `+` also joins strings.
-- `==` and `!=` work on `int float bool str` and on enums with no payloads. `<` and friends work on `int float str`; strings compare by byte.
+- `==` and `!=` compare whole values of the same type: `int float bool str`, and any array, map, optional, struct or enum made of comparable parts. Maps ignore order. Types that hold a secret, a result or a capability cannot be compared. `<` and friends work on `int float str`; strings compare by byte.
 - `x[i]` on an array traps when out of range. On a `str` it gives the byte as an `int`. On a map it gives `V?`.
 - `x[a..b]` copies part of an array or string. Either end may be left out. It traps unless `0 <= a <= b <= len`.
 - `[1, 2]` array; `[0; n]` n copies of a value; `["a": 1]` map; `[]` and `[:]` empty, where the type is known.
@@ -165,13 +167,14 @@ Changes made through a `mut` parameter are visible to the caller at once, whatev
 | `byte(n)` | one-byte string; traps unless 0 to 255 |
 | `abs min max` | on `int` or `float` |
 | `sqrt floor ceil sin cos ln exp` , `pow(a, b)` | on `float` |
+| `fixed(x, n)` | text of a float with `n` decimals |
 | `select(c, a, b)` | `a` if `c` else `b`; both evaluated, no branch. `c` is `secret bool`; `a`, `b` are `int` or `bool`. The result is secret. |
 | `panic(msg)` | stops the program |
 | `some(x) none ok(x) ok() err(msg)` | optionals and results |
 
 ## 7. Built-in methods
 
-- `str`: `len()`, `find(sub) -> int?` (first match), `contains(sub)`, `starts_with(p)`, `ends_with(p)`, `split(sep) -> [str]` (traps on an empty separator), `replace(from, to)` (every match; traps on an empty `from`), `trim()` (ASCII whitespace), `lower()`, `upper()` (ASCII only)
+- `str`: `len()`, `find(sub) -> int?` (first match), `contains(sub)`, `starts_with(p)`, `ends_with(p)`, `split(sep) -> [str]` (traps on an empty separator), `replace(from, to)` (every match; traps on an empty `from`), `trim()` (ASCII whitespace), `lower()`, `upper()` (ASCII only), `pad_left(n)`, `pad_right(n)` (add spaces up to `n` bytes)
 - `[T]`: `len()`, `push(v)`, `pop() -> T?`, `sort()` (ascending, for `int float str`, never secrets); `join(sep) -> str` for `[str]`
 - `[K: V]`: `len()`, `has(k)`, `keys() -> [K]`, `remove(k) -> V?`; `m[k] = v` inserts or replaces, and a replaced key keeps its position
 
@@ -196,7 +199,7 @@ fn main(io: Console, fs: Files) -> void! { ... }
 
 `fs.only(dir)` gives a `Files` whose paths are relative to `dir` and cannot leave it. The directory is opened once; each path is then resolved beneath it one component at a time, and absolute paths, `..` components and symbolic links are refused, so there is nothing to race. `dir` itself follows the rules of the `Files` it came from. `readonly()` refuses `write`, `append`, `remove` and `make_dir`. Neither can be undone. A path containing a zero byte is always an error. `exists` is false for a refused path.
 
-On macOS the program also asks the kernel to enforce this at startup: no network or new processes ever, and no file access unless `main` takes `Files`. On other systems only the language rules apply.
+On macOS the program also asks the kernel to enforce this at startup: no network connections or new processes ever, and no file access unless `main` takes `Files` (with `--allow Files=dir`, only inside `dir`). If the program already runs in a sandbox, that one stays in force instead. On other systems only the language rules apply.
 
 ## 9. Secrets
 
