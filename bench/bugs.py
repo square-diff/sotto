@@ -396,7 +396,7 @@ Python=({"main.py": "import helper\nprint(helper.region())",
 Sotto=({"main.sot": '''use "helper.sot" as h
 fn main(io: Console) { io.print(h.region()) }''',
         "helper.sot": 'fn region() -> str { return env.get("API_KEY") ?? "" }'},
-       [("io: Console)", "io: Console, env: Env)"), ("h.region()", "h.region(env)"), ("region() ->", "region(env: Env) ->")]))
+       [("h.region()", 'h.region("eu")'), ('region() -> str { return env.get("API_KEY") ?? "" }', "region(k: str) -> str { return k }")]))
 
 # ---- 10. reference to an element, list grows, write through the reference.
 # Swift and Sotto: no snippet, there are no references to list elements (the copy is row 12).
