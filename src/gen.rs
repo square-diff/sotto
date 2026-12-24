@@ -197,6 +197,7 @@ pub struct Grant {
     pub line: u32,
     pub col: u32,
 }
+const AT_RUN_TIME: &str = "(decided at run time)";
 const IN_FULL: &str = "in full";
 const NOT_KNOWN: &str = "limits not known";
 const TOO_MANY: &str = "limits not known, too many ways to follow";
@@ -209,6 +210,8 @@ pub struct Output {
     pub tests: Vec<(usize, String)>,
     pub uses: Vec<Use>,
     pub grants: Vec<Grant>,
+    /// Module, and an address in its text. Empty for a program without `Net`.
+    pub addresses: Vec<(String, String)>,
     pub checks: Vec<Check>,
 }
 
@@ -232,6 +235,11 @@ pub struct Gen<'a> {
     passes: Vec<Pass>,
     /// Where the capability in a C variable came from. What is missing here is not known.
     from: HashMap<String, Via>,
+    /// Names given to `env.get`, and to `env.secret`.
+    plain_env: Vec<(Pos, String)>,
+    secret_env: BTreeSet<String>,
+    /// What looks like an address in the text of the program, with the module.
+    addresses: BTreeSet<(String, String)>,
     has_secrets: bool,
     // Per function.
     module: usize,
@@ -273,6 +281,8 @@ const BUILTINS: &[&str] = &[
 ];
 const TYPE_NAMES: &[&str] =
     &["int", "float", "bool", "str", "void", "Console", "Files", "Net", "Env", "Clock", "Random", "Declassify"];
+/// How the name of an environment variable ends that `env.get` refuses, because it holds a secret.
+const SECRET_ENDINGS: &[&str] = &["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "_PASS", "PASSPHRASE", "CREDENTIALS"];
 /// The module behind `Net`, which main.rs adds to programs that use it.
 pub const HTTP: &str = "std/http";
 
@@ -290,6 +300,32 @@ fn bare(t: &Ty) -> &Ty {
         Secret(t) => t,
         t => t,
     }
+}
+
+fn quote(b: &[u8]) -> String {
+    format!("\"{}\"", b.iter().flat_map(|c| std::ascii::escape_default(*c)).map(char::from).collect::<String>())
+}
+
+/// Whether a piece of text could be a URL or a host. It may also be the name of a file or a path in JSON:
+/// listing one too many is better than missing one.
+fn is_address(b: &[u8]) -> bool {
+    let s = String::from_utf8_lossy(b);
+    if let Some((_, rest)) = s.split_once("://") {
+        return !rest.is_empty();
+    }
+    let host = s.split('/').next().unwrap();
+    let (host, port) = host.rsplit_once(':').map_or((host, None), |(h, p)| (h, Some(p)));
+    let labels: Vec<&str> = host.split('.').collect();
+    let last = labels[labels.len() - 1];
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+    let files = ["json", "jsonl", "txt", "csv", "tsv", "log", "tmp", "html", "xml", "toml", "yaml", "yml", "ini", "bak", "sot"];
+    labels.iter().all(|l| !l.is_empty() && l.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'))
+        && match port {
+            Some(p) => digits(p) && !digits(host),
+            None if labels.len() == 1 => false,
+            None if digits(last) => labels.len() == 4 && labels.iter().all(|l| digits(l)),
+            None => last.len() > 1 && !files.contains(&last),
+        }
 }
 
 fn c_string(b: &[u8]) -> String {
@@ -354,6 +390,9 @@ pub fn generate(mods: &[Module], testing: bool, doubt: bool, limits: &Limits) ->
         uses: vec![],
         passes: vec![],
         from: HashMap::new(),
+        plain_env: vec![],
+        secret_env: BTreeSet::new(),
+        addresses: BTreeSet::new(),
         has_secrets: false,
         module: 0,
         body: String::new(),
@@ -468,9 +507,7 @@ impl<'a> Gen<'a> {
                             }
                             self.check_local_name(&p.name, p.pos);
                             let t = self.ty_or_bad(&p.ty);
-                            if *is_test && t == Ty::Cap(Cap::Env) {
-                                self.report(p.pos, "a test cannot take `Env`; give the function under test the values that it needs");
-                            } else if *is_test && t != Bad && (!matches!(t, Ty::Cap(_)) || p.is_mut || out.iter().any(|q| q.2 == t)) {
+                            if *is_test && t != Bad && (!matches!(t, Ty::Cap(_)) || p.is_mut || out.iter().any(|q| q.2 == t)) {
                                 self.report(p.pos, "each parameter of a test must be a different capability, such as `fs: Files`");
                             }
                             out.push((p.name.clone(), p.is_mut, t));
@@ -568,6 +605,11 @@ impl<'a> Gen<'a> {
                             done += " rel_N(net);";
                             "net"
                         }
+                        Cap::Env => {
+                            made += "Env *env = env_new(0); ";
+                            done += " rel_V(env);";
+                            "env"
+                        }
                         _ => "0",
                     });
                 }
@@ -587,6 +629,7 @@ impl<'a> Gen<'a> {
                         args.push(match c {
                             Cap::Files => "files".into(),
                             Cap::Net => "net".into(),
+                            Cap::Env => "env".into(),
                             _ => "0".to_string(),
                         });
                     }
@@ -600,6 +643,9 @@ impl<'a> Gen<'a> {
                 let hosts: Vec<_> = limits.hosts.iter().map(|h| c_string(h.as_bytes())).collect();
                 let net = if hosts.is_empty() { "net_any()".into() } else { format!("net_in({}, (const char *[]){{ {} }})", hosts.len(), hosts.join(", ")) };
                 writeln!(start, "  Net *net = {};", net).unwrap();
+            }
+            if caps.contains(&Cap::Env) {
+                start += "  Env *env = env_new(0);\n";
             }
             let call = format!("f{}({})", f, args.join(", "));
             match self.fns[f].ret.clone() {
@@ -616,13 +662,22 @@ impl<'a> Gen<'a> {
             if caps.contains(&Cap::Net) {
                 start += "  rel_N(net);\n";
             }
+            if caps.contains(&Cap::Env) {
+                start += "  rel_V(env);\n";
+            }
         } else if self.errors.is_empty() {
             self.report(Pos { file: 0, line: 1, col: 1 }, "no `fn main` in this file");
+        }
+        for (pos, name) in std::mem::take(&mut self.plain_env) {
+            if self.secret_env.contains(&name) || SECRET_ENDINGS.iter().any(|e| name.to_ascii_uppercase().ends_with(e)) {
+                self.report(pos, format!("`{}` may hold a secret; read it with `env.secret`", name));
+            }
         }
         if !self.errors.is_empty() {
             return Err(None);
         }
         caps.sort();
+        let list = |names: &mut dyn Iterator<Item = &str>| names.map(|n| c_string(n.as_bytes()) + ", ").collect::<String>();
         let strs = include_str!("array.c")
             .replace("$RELEASE", "rel_s(a->d[i]);")
             .replace("$RETAIN_V", "ret_s(v)")
@@ -631,7 +686,10 @@ impl<'a> Gen<'a> {
             .replace("$WIPE", "0")
             .replace("$N", "As")
             .replace("$T", "Str *");
-        let mut c = include_str!("runtime.c").replace("//ARRAY_OF_STR", &strs);
+        let mut c = include_str!("runtime.c")
+            .replace("//ARRAY_OF_STR", &strs)
+            .replace("$ENDINGS", &list(&mut SECRET_ENDINGS.iter().copied()))
+            .replace("$SECRETS", &list(&mut self.secret_env.iter().map(|s| &s[..])));
         if self.seen.contains(&Ty::Cap(Cap::Net)) {
             c += include_str!("net.c");
         }
@@ -661,9 +719,11 @@ impl<'a> Gen<'a> {
         .unwrap();
         self.uses.sort_by_key(|u| (u.pos.file, u.pos.line, u.pos.col));
         self.checks.sort_by_key(|u| (u.pos.file, u.pos.line, u.pos.col));
+        let addresses = std::mem::take(&mut self.addresses).into_iter().filter(|_| caps.contains(&Cap::Net)).collect();
         Ok(Output {
             c,
             caps,
+            addresses,
             tests: tests.into_iter().map(|t| (t.0, t.1)).collect(),
             grants: self.grants(),
             uses: std::mem::take(&mut self.uses),
@@ -718,7 +778,7 @@ impl<'a> Gen<'a> {
             }
             let (name, _, t) = &to.params[p.param];
             let caps = self.caps_in(t);
-            let limited = caps.iter().any(|c| matches!(c, Cap::Files | Cap::Net));
+            let limited = caps.iter().any(|c| matches!(c, Cap::Files | Cap::Net | Cap::Env));
             let mut all: Vec<_> = if limited { limits(p, &ways).into_iter().collect() } else { vec![] };
             if limited && all.is_empty() {
                 all.push("not reached from `main`".into());
@@ -750,10 +810,23 @@ impl<'a> Gen<'a> {
     }
     /// How the audit shows a string that narrows a capability.
     fn quoted(&self, c: &str) -> String {
-        match self.strings.iter().find(|s| format!("((Str *)&s{})", s.1) == c) {
-            Some((b, _)) => format!("\"{}\"", b.iter().flat_map(|c| std::ascii::escape_default(*c)).map(char::from).collect::<String>()),
-            None => "(decided at run time)".into(),
-        }
+        self.literal_of(c).map_or(AT_RUN_TIME.into(), |b| quote(b))
+    }
+    fn literal_of(&self, c: &str) -> Option<&Vec<u8>> {
+        self.strings.iter().find(|s| format!("((Str *)&s{})", s.1) == c).map(|s| s.0)
+    }
+    /// The same for an array of strings.
+    fn quoted_list(&self, e: &E) -> String {
+        let one = |e: &E| match &e.k {
+            Ex::Str(b) => Some(quote(b)),
+            Ex::Var(n) if self.local(n).is_none() => match self.names[self.module].get(n) {
+                Some(Sym::Const(E { k: Ex::Str(b), .. })) => Some(quote(b)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let all = if let Ex::Arr(v) = &e.k { v.iter().map(one).collect::<Option<Vec<_>>>() } else { None };
+        all.map_or(AT_RUN_TIME.into(), |v| format!("[{}]", v.join(", ")))
     }
 
     fn report(&mut self, pos: Pos, msg: impl Into<String>) {
@@ -917,6 +990,7 @@ impl<'a> Gen<'a> {
             Enum(i) => format!("E{}_", i),
             Ty::Cap(Cap::Files) => "F".into(),
             Ty::Cap(Cap::Net) => "N".into(),
+            Ty::Cap(Cap::Env) => "V".into(),
             Ty::Cap(c) => format!("c{}", *c as u8),
             Bad => unreachable!("bad type survived checking"),
         }
@@ -940,6 +1014,7 @@ impl<'a> Gen<'a> {
             Opt(_) | Res(_) | Struct(_) => format!("struct {}", self.id(t)),
             Ty::Cap(Cap::Files) => "Files *".into(),
             Ty::Cap(Cap::Net) => "Net *".into(),
+            Ty::Cap(Cap::Env) => "Env *".into(),
             Ty::Cap(_) => "char".into(),
             Bad => "int".into(),
         }
@@ -983,7 +1058,7 @@ impl<'a> Gen<'a> {
 
     fn counted(&self, t: &Ty) -> bool {
         match t {
-            Str | Arr(_) | Map(..) | Res(_) | Ty::Cap(Cap::Files | Cap::Net) => true,
+            Str | Arr(_) | Map(..) | Res(_) | Ty::Cap(Cap::Files | Cap::Net | Cap::Env) => true,
             Enum(i) => !self.simple_enum(*i),
             Secret(t) | Opt(t) => self.counted(t),
             Struct(i) => self.facts[*i].map_or(false, |f| f.counted),
@@ -2825,6 +2900,10 @@ impl<'a> Gen<'a> {
             Ex::Bool(b) => known((*b as u8).to_string(), Bool, Lin::int(*b as i128)),
             Ex::Str(b) => {
                 let v = self.p.text(b);
+                let m = &self.mods[self.module];
+                if !self.in_test && !m.builtin && is_address(b) {
+                    self.addresses.insert((m.label(), quote(b)));
+                }
                 known(self.literal(b), Str, v)
             }
             Ex::Interp(parts) => {
@@ -3981,7 +4060,7 @@ impl<'a> Gen<'a> {
         };
         // `raw` is for std/http alone.
         let raw = n.starts_with("raw") && recv.ty == Ty::Cap(Cap::Net) && self.mods[self.module].builtin;
-        let for_tests = matches!((&recv.ty, n), (Ty::Cap(Cap::Net), "reply" | "sent") | (Ty::Cap(Cap::Console), "printed"));
+        let for_tests = matches!((&recv.ty, n), (Ty::Cap(Cap::Net), "reply" | "sent") | (Ty::Cap(Cap::Console), "printed") | (Ty::Cap(Cap::Env), "set" | "set_args"));
         if for_tests && !self.in_test {
             return fail(pos, format!("`{}` only works directly inside a `test`", n));
         }
@@ -4194,6 +4273,7 @@ impl<'a> Gen<'a> {
             };
         }
         let types = match n {
+            "only" if cap == Cap::Env => vec![Arr(Box::new(Str))],
             "print" | "error" | "read" | "read_secret" | "remove" | "make_dir" | "remove_dir" | "exists" | "is_file" | "is_dir" | "is_link"
             | "size" | "modified" | "list" | "only" | "get" | "secret"
                 if cap != Cap::Console || n != "read_secret" =>
@@ -4206,12 +4286,14 @@ impl<'a> Gen<'a> {
             "with_header" => vec![Str, sec(Str), Ty::Cap(Cap::Declassify)],
             "raw" => vec![Str, Str, Arr(Box::new(Str)), Str, Bool],
             "raw_reply" => vec![Arr(Box::new(Str))],
-            "bytes" | "sleep" => vec![Int],
+            "bytes" | "sleep" | "timeout" => vec![Int],
+            "set" => vec![Str, Str],
+            "set_args" => vec![Arr(Box::new(Str))],
             _ => vec![],
         };
         let a = self.args(n, args, &types, pos)?;
-        if matches!(n, "only" | "readonly" | "with_header") {
-            let value = a.first().map(|c| self.quoted(c));
+        if matches!(n, "only" | "readonly" | "with_header" | "none") {
+            let value = if cap == Cap::Env { Some(self.quoted_list(&args[0].e)) } else { a.first().map(|c| self.quoted(c)) };
             let mut via = self.via(&r).unwrap_or(Via { param: None, steps: vec![] });
             via.steps.push(value.iter().fold(n.to_string(), |n, v| n + " " + v));
             if let Some(u) = self.uses.get_mut(used) {
@@ -4254,10 +4336,29 @@ impl<'a> Gen<'a> {
             (Cap::Files, "list") => return self.out_res("fs_list", strs, &all),
             (Cap::Net, "raw_reply") => self.put(format!("net_reply({}, {});", r, a[0])),
             (Cap::Net, "raw_sent") => return Ok(self.made(strs, &format!("net_sent({})", r))),
+            (Cap::Net, "timeout") => {
+                self.trap_if(&format!("{} <= 0", a[0]), pos, "a time limit must be above 0");
+                let op = self.made(Ty::Cap(cap), &format!("net_timeout({}, {})", r, a[0]));
+                self.same_via(&r, &op.c);
+                return Ok(op);
+            }
             (Cap::Net, _) => return self.out_res("net_raw", strs, &all),
-            (Cap::Env, "args") => return Ok(self.made(strs, "env_args()")),
-            (Cap::Env, "get") => return self.out_opt("env_get", Str, &a),
-            (Cap::Env, "secret") => return self.out_opt("env_get", sec(Str), &a),
+            (Cap::Env, "args") => return Ok(self.made(strs, &format!("env_args({})", r))),
+            (Cap::Env, "set") => self.put(format!("env_set({}, {});", a[0], a[1])),
+            (Cap::Env, "set_args") => self.put(format!("env_set_args({});", a[0])),
+            (Cap::Env, _) => {
+                let secret = n == "secret";
+                // One that is not a literal is judged when the program runs.
+                if let Some(name) = self.literal_of(&a[0]).map(|b| String::from_utf8_lossy(b).into_owned()) {
+                    if secret { self.secret_env.insert(name); } else { self.plain_env.push((pos, name)); }
+                }
+                let value = Some(self.quoted(&a[0]));
+                if let Some(u) = self.uses.get_mut(used) {
+                    u.value = value;
+                }
+                let t = if secret { sec(Str) } else { Str };
+                return self.out_opt("env_get", t, &[all, vec![(secret as u8).to_string()]].concat());
+            }
             (Cap::Clock, "sleep") => self.put(format!("clock_sleep({});", a[0])),
             (Cap::Clock, _) => {
                 let c = self.temp(&Int, &format!("clock_{}()", n));
@@ -4287,6 +4388,8 @@ impl<'a> Gen<'a> {
         match (cap, n) {
             (Cap::Files, "only") => self.out_res("fs_only", t, &all),
             (Cap::Files, _) => Ok(self.made(t, &format!("fs_readonly({})", r))),
+            (Cap::Env, _) => Ok(self.made(t, &format!("env_only({}, {})", r, a[0]))),
+            (_, "none") => Ok(self.made(t, &format!("net_none({})", r))),
             (_, "only") => self.out_res("net_only", t, &all),
             _ => self.out_res("net_with_header", t, &all),
         }
@@ -4297,8 +4400,8 @@ pub fn cap_methods(c: Cap) -> &'static str {
     match c {
         Cap::Console => "print write error read_line read_secret",
         Cap::Files => "read read_secret write append rename remove make_dir remove_dir exists is_file is_dir is_link size modified list only readonly",
-        Cap::Net => "get send only with_header",
-        Cap::Env => "args get secret",
+        Cap::Net => "get send only none timeout with_header",
+        Cap::Env => "args get secret only",
         Cap::Clock => "now ticks sleep",
         Cap::Random => "int bytes",
         Cap::Declassify => "reveal",

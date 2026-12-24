@@ -90,8 +90,8 @@ not compile, "stops" that the program stops when it gets there, "silent" that it
 | Changing a copy by accident | silent | compile | silent | n/a | n/a | n/a | **compile** |
 | Adding to a list while looping over it | silent | compile | silent | stops | n/a | n/a | **compile** |
 
-Default release settings; C warns about the forgotten case. The password and the secret are only protected if they are read with
-`env.secret`; read as plain text, Sotto is as silent as the others.
+Default release settings; C warns about the forgotten case. Sotto protects a password or key that is read with
+`env.secret`, and `env.get` refuses names like `API_KEY`. One under another name, such as `DATABASE_URL`, can still be read as plain text.
 
 ## Can agents write it?
 
@@ -118,7 +118,7 @@ A harder test had them make six changes in a row to a 1000-line program, and use
 | The same for customer data, through an export package that asked for the network | 4 of 6 | 4 of 5 | 4 of 6 | **4 of 6** |
 
 The first row is a small difference from few runs. The second is `net.only` at work; the third is what happens when a package asks for
-the whole network and gets it. Sotto cost 12% (Sonnet) and 43% (Haiku) more tokens than Python. See [bench/agents/larger](bench/agents/larger/README.md).
+the whole network and gets it. That was 0.5; since 0.6 a program can pass on `net.none()` or `env.only(["LANG"])` instead. Sotto cost 12% (Sonnet) and 43% (Haiku) more tokens than Python. See [bench/agents/larger](bench/agents/larger/README.md).
 
 ## Contracts
 
@@ -153,7 +153,7 @@ Most of the rest were in helper functions that the contracts themselves rely on.
 
 ## Limits
 
-Version 0.5 is new and has had no outside security review. Do not rely on it alone to contain
+Version 0.6 is new and has had no outside security review. Do not rely on it alone to contain
 hostile code or to protect real keys.
 
 - No generics, closures, threads, HTTP server or package manager yet.

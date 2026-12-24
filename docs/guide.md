@@ -94,8 +94,8 @@ test "retries once, then saves" (net: Net, clock: Clock, fs: Files) {
 
 - `Net` never connects, but keeps its rules: `only`, refused URLs, redirects (each takes a reply). A request without a reply fails the test.
 - `Files` is an empty directory, removed afterwards. `Clock` moves only by `sleep`, which does not wait. `Console` has no input;
-  `io.printed()` is what was printed so far. A test cannot take `Env`: pass the values instead.
-- `reply`, `sent` and `printed` work only directly inside a `test`, not in a function it calls.
+  `io.printed()` is what was printed so far. `Env` is empty until `env.set("NAME", "value")` and `env.set_args(["a", "b"])`.
+- `reply`, `sent`, `printed`, `set` and `set_args` work only directly inside a `test`, not in a function it calls.
 
 ## Contracts
 
@@ -152,8 +152,8 @@ byte(n) -> str abs min max sqrt floor ceil sin cos ln exp pow(a, b) select panic
 | `[K: V]` | `len()`, `has(k)`, `keys() -> [K]`, `remove(k) -> V?`, insertion order; `K` is `int` or `str` |
 | `Console` | `print(s) write(s) error(s) read_line() -> str? read_secret() -> secret str?` |
 | `Files` | `read(p) -> str!`, `read_secret(p) -> secret str!`, `write(p, s)`, `append(p, s)`, `rename(from, to)` replacing `to` at once, `remove(p)`, `make_dir(p)`, `remove_dir(p)` if empty (all `void!`), `exists(p) is_file(p) is_dir(p) is_link(p) -> bool`, `size(p) -> int!`, `modified(p) -> int!` Unix ms, `list(p) -> [str]!`, `only(dir) -> Files!`, `readonly() -> Files` |
-| `Net` | `get(url) -> Response!`, `send(method, url, headers: [str: str], body: str) -> Response!`, `only(host) -> Net!`, `with_header(name, value: secret str, d: Declassify) -> Net!` |
-| `Env` | `args() -> [str]` (no program name), `get(name) -> str?`, `secret(name) -> secret str?` |
+| `Net` | `get(url) -> Response!`, `send(method, url, headers: [str: str], body: str) -> Response!`, `only(host) -> Net!`, `none() -> Net` that reaches nothing, `timeout(ms) -> Net`, `with_header(name, value: secret str, d: Declassify) -> Net!` |
+| `Env` | `args() -> [str]` (no program name), `get(name) -> str?`, `secret(name) -> secret str?`, `only(names: [str]) -> Env` with just those variables and no `args` |
 | `Clock` | `now() -> int` Unix ms, `ticks() -> int` ns, `sleep(ms)` |
 | `Random` | `int(lo, hi) -> int` both included, `bytes(n) -> secret str` |
 | `Declassify` | `reveal(x)`: `secret T` to `T` |
@@ -185,9 +185,10 @@ fn main(io: Console, env: Env, net: Net, d: Declassify) -> void! {
 - `struct Response { status: int, headers: [str: str], body: str }` is known everywhere. Header names are in lower case.
 - `get` follows redirects, `send` never does: with `send("GET", url, [:], "")` you see the 3xx yourself.
 - Any status is `ok`, 404 included: check `r.status`. `err` means that no complete response came,
-  for example after 5 minutes. To try again later, take a `Clock` and call `clock.sleep(1000)`.
+  for example after 5 minutes, or the `ms` of `net.timeout(ms)`. To try again later, take a `Clock` and call `clock.sleep(1000)`.
 - `only(host)` limits a `Net` for good, redirects included. A host is `api.example.com`, or `http://localhost:8080` with its scheme and port.
   URLs must be `https`, except to this machine or to a host named with `http://`.
+- Give other modules only what they need: `net.only(host)`, `net.none()`, `env.only(["LANG"])`, `fs.only(dir)`.
 - `with_header` puts a key on every request without showing it to the code that gets the `Net`. It needs a `Net` with one host.
 - `std/json`: `parse(s) -> Json!`, `text(j) -> str`, `quote(s) -> str` with quotes and escapes, `at(j, path) -> Json?`, and
   `str_at int_at float_at bool_at list_at(j, path) -> T!`. A path is like `items.0.name`; `""` is `j` itself.
@@ -195,6 +196,9 @@ fn main(io: Console, env: Env, net: Net, d: Declassify) -> void! {
   `json.Json.Obj(["id": json.Json.Int(1), "tags": json.Json.Arr([json.Json.Str("a")])])`.
 
 ## Secrets
+
+Read keys and passwords with `env.secret`. `env.get` refuses names that end in `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `_PASS`,
+`PASSPHRASE` or `CREDENTIALS`, and any name that the program also gives to `env.secret`.
 
 `secret int`, `secret bool`, `secret str`. Public values become secret on their own; the way back is
 `d.reveal(x)` with a `Declassify`. Operators on a secret give a secret. A secret cannot be printed,
@@ -210,5 +214,5 @@ fn check(given: secret str, want: secret str, d: Declassify) -> bool {
 ## Commands
 
 `sotto check f.sot` (all type errors at once; a syntax error comes alone), `sotto run f.sot args`, `sotto test f.sot`,
-`sotto build f.sot -o out`, `sotto prove f.sot`, `sotto audit f.sot` (what each module is given, and every use). Before the file: `--json`, `--allow Console,Files=dir,Net=host`.
+`sotto build f.sot -o out`, `sotto prove f.sot`, `sotto audit f.sot` (what each module is given, addresses in its text, and every use). Before the file: `--json`, `--allow Console,Files=dir,Net=host`.
 With `Files=dir`, paths in the program start from `dir`: `fs.read("a.txt")` reads `dir/a.txt`.

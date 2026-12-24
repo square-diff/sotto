@@ -1,0 +1,2 @@
+// error: `api_key` may hold a secret; read it with `env.secret`
+fn main(io: Console, env: Env) { io.print(env.get("api_key") ?? "") }

@@ -53,7 +53,8 @@ static void net_start(void) {
 
 // `hosts` are the origins it may talk to, like "https://api.example.com:443"; null means any.
 // `names` and `values` are headers that every request carries. Only a Net with one origin has them.
-typedef struct Net { i64 rc; void (*fin)(void *); struct As *hosts, *names, *values; } Net;
+// A request may take `ms`, with all its redirects.
+typedef struct Net { i64 rc; void (*fin)(void *); struct As *hosts, *names, *values; i64 ms; } Net;
 static void net_fin(void *p) {
   Net *n = p;
   if (n->hosts) rel_As(n->hosts);
@@ -62,12 +63,16 @@ static void net_fin(void *p) {
 }
 static inline Net *ret_N(Net *n) { n->rc++; return n; }
 static inline void rel_N(Net *n) { if (--n->rc == 0) obj_free(n); }
-static Net *net_new(struct As *hosts, struct As *names, struct As *values) {
+static Net *net_new(struct As *hosts, struct As *names, struct As *values, i64 ms) {
   Net *n = obj_alloc(sizeof *n);
-  *n = (Net){ 1, net_fin, hosts, names, values };
+  *n = (Net){ 1, net_fin, hosts, names, values, ms };
   return n;
 }
-static Net *net_any(void) { return net_new(0, As_new(0), As_new(0)); }
+static Net *net_any(void) { return net_new(0, As_new(0), As_new(0), NET_MAX_MS); }
+static Net *net_none(Net *n) { return net_new(As_new(0), As_new(0), As_new(0), n->ms); }
+static Net *net_timeout(Net *n, i64 ms) {
+  return net_new(n->hosts ? ret_As(n->hosts) : 0, ret_As(n->names), ret_As(n->values), ms < n->ms ? ms : n->ms);
+}
 
 static bool same_word(Str *a, const char *b) { return a->len == (i64)strlen(b) && !strncasecmp(a->d, b, a->len); }
 static Str *as_find(struct As *a, Str *s) {
@@ -147,7 +152,7 @@ static Str *net_only(Net *n, Str *name, Net **out) {
     if (origin) rel_s(origin);
     return fs_error("only", name, why);
   }
-  *out = net_new(As_push(As_new(1), origin), ret_As(n->names), ret_As(n->values));
+  *out = net_new(As_push(As_new(1), origin), ret_As(n->names), ret_As(n->values), n->ms);
   return 0;
 }
 /// The `Net` for `main` when `--allow Net=host` limits it.
@@ -199,7 +204,7 @@ static Str *net_with_header(Net *n, Str *name, Str *value, Net **out) {
   // A copy, because marking it secret must not touch a string that someone else holds.
   Str *copy = str_new(value->d, value->len);
   str_mark(copy);
-  *out = net_new(ret_As(n->hosts), As_push(names, ret_s(name)), As_push(values, copy));
+  *out = net_new(ret_As(n->hosts), As_push(names, ret_s(name)), As_push(values, copy), n->ms);
   return 0;
 }
 
@@ -306,11 +311,11 @@ static Str *net_raw(Net *n, Str *method, Str *url, struct As *headers, Str *body
   Str *origin = 0;
   Reply r = { str_alloc(0), As_new(16) };
   if (net_parse(u, url->d, url->len, &why)) origin = net_origin(u, &why);
-  i64 end = clock_ticks() / 1000000 + NET_MAX_MS;  // for all redirects together
+  i64 end = clock_ticks() / 1000000 + n->ms;  // for all redirects together
   for (int hops = 0; !why; hops++) {
     if ((why = net_refuses(n, origin))) break;
     i64 left = end - clock_ticks() / 1000000;
-    if (left <= 0) { why = "it took over 5 minutes"; break; }
+    if (left <= 0) { why = "it took too long"; break; }
     if (testing) {
       Str *here = hops && !curl.url_get(u, U_URL, &full, 0) ? str_new(full, strlen(full)) : ret_s(url);
       curl.free(full);

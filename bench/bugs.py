@@ -273,7 +273,7 @@ Sotto=('''fn main(io: Console) {
 }''', [("var b = a", "var b = a[0..a.len()]")]))
 
 # ---- 7. password from the environment ends up in a log line. Sotto's env.secret is the
-# documented way to read one; row 7b is what happens if the author uses env.get instead.
+# documented way to read one; row 7b is what happens if the author tries env.get instead.
 leak = bug("7 password logged",
 C=('''#include <stdio.h>
 #include <stdlib.h>
@@ -307,7 +307,7 @@ Sotto=('''fn main(io: Console, env: Env) {
   io.print("connect {user} {password}")
 }''', [("{password}", "{user}")]))
 bug("7b same, Sotto using env.get", **dict(leak, Sotto=(
-    leak["Sotto"][0].replace("env.secret", "env.get"), leak["Sotto"][1])))
+    leak["Sotto"][0].replace("env.secret", "env.get"), [("env.get", "env.secret")] + leak["Sotto"][1])))
 
 # ---- 8. ordinary == on a key. The leak is timing, so it is not visible in the output:
 # finishing at all counts as silent. Sotto rejects branching on a secret comparison.

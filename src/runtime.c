@@ -452,13 +452,64 @@ static bool io_line(bool secret, Str **out) {
 
 static int main_argc;
 static char **main_argv;
-static struct As *env_args(void) {
+// `names` are the variables that it can read; null means any, and the arguments too.
+typedef struct Env { i64 rc; void (*fin)(void *); struct As *names; } Env;
+static void env_fin(void *p) { if (((Env *)p)->names) rel_As(((Env *)p)->names); }
+static inline Env *ret_V(Env *e) { e->rc++; return e; }
+static inline void rel_V(Env *e) { if (--e->rc == 0) obj_free(e); }
+static Env *env_new(struct As *names) {
+  Env *e = obj_alloc(sizeof *e);
+  *e = (Env){ 1, env_fin, names };
+  return e;
+}
+static bool env_allows(Env *e, Str *name) {
+  for (i64 i = 0; e->names && i < e->names->len; i++) if (str_eq(e->names->d[i], name)) return 1;
+  return !e->names;
+}
+static Env *env_only(Env *e, struct As *names) {
+  struct As *both = As_new(names->len);
+  for (i64 i = 0; i < names->len; i++) if (env_allows(e, names->d[i])) both = As_push(both, ret_s(names->d[i]));
+  return env_new(both);
+}
+// What a test set: name, value, name, value.
+static struct As *env_vars, *env_words;
+static void env_set(Str *name, Str *value) {
+  if (!env_vars) env_vars = As_new(8);
+  env_vars = As_push(As_push(env_vars, ret_s(name)), ret_s(value));
+}
+static void env_set_args(struct As *a) {
+  if (env_words) rel_As(env_words);
+  env_words = ret_As(a);
+}
+static struct As *env_args(Env *e) {
+  if (testing && env_words && !e->names) return ret_As(env_words);
   struct As *a = As_new(4);
+  if (testing || e->names) return a;
   for (int i = 1; i < main_argc; i++) a = As_push(a, str_new(main_argv[i], strlen(main_argv[i])));
   return a;
 }
-static bool env_get(Str *name, Str **out) {
-  if (memchr(name->d, 0, name->len)) return 0;
+static const char *const env_endings[] = { $ENDINGS 0 };  // of names that hold a secret
+static const char *const env_secrets[] = { $SECRETS 0 };  // names that the program reads with `secret`
+static bool env_get(Env *e, Str *name, bool secret, Str **out) {
+  if (memchr(name->d, 0, name->len) || !env_allows(e, name)) return 0;
+  bool hidden = 0;
+  for (int i = 0; env_secrets[i]; i++) hidden |= !strcmp(name->d, env_secrets[i]);
+  for (int i = 0; env_endings[i]; i++) {
+    i64 n = strlen(env_endings[i]);
+    hidden |= name->len >= n && !strcasecmp(name->d + name->len - n, env_endings[i]);
+  }
+  if (hidden && !secret) {
+    char why[200];
+    snprintf(why, sizeof why, "`%.100s` may hold a secret; read it with `env.secret`", name->d);
+    trap("Env.get", why);
+  }
+  if (testing) {
+    for (i64 i = env_vars ? env_vars->len - 2 : -1; i >= 0; i -= 2) {
+      // A copy, because a secret one is marked, and the test may hold this.
+      if (str_eq(env_vars->d[i], name)) { *out = str_new(env_vars->d[i + 1]->d, env_vars->d[i + 1]->len); return 1; }
+    }
+    return 0;
+  }
   char *v = getenv(name->d);
   if (v) *out = str_new(v, strlen(v));
   return v != 0;

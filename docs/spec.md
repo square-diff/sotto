@@ -1,4 +1,4 @@
-# Sotto language reference, version 0.5
+# Sotto language reference, version 0.6
 
 Sotto is a small, statically typed language that compiles to native code. It is meant for code
 that agents write and experienced developers review: the syntax is familiar, there is one way to
@@ -72,7 +72,7 @@ Module files must live in or below the directory of the file being compiled.
 
 ### Tests
 
-`sotto test` runs the tests of the file it is given and of every module that it imports, except those of the standard library. Each test is a process of its own, and fails when it runs for over 10 seconds. It may take any capability but `Env`, each at most once:
+`sotto test` runs the tests of the file it is given and of every module that it imports, except those of the standard library. Each test is a process of its own, and fails when it runs for over 10 seconds. It may take any capability, each at most once:
 
 | | In a test |
 |---|---|
@@ -80,9 +80,10 @@ Module files must live in or below the directory of the file being compiled.
 | `Net` | never connects. `net.reply(r)` adds a `Response!` to the replies; each request takes the next one, `ok` or `err`, and stops the test if there is none. All other rules of `Net` apply, and a request that they refuse takes no reply. Each redirect that `get` follows takes one. `net.sent()` gives the requests that took a reply, as `[Request]` with `Request { method: str, url: str, headers: [str: str], body: str }`. Header names are in lower case, and those of `with_header` are included. |
 | `Clock` | stands still, except that `sleep` moves it at once. `now()` starts at 2026-01-01 00:00 UTC, `ticks()` at 0. |
 | `Console` | `io.printed()` gives what `print` and `write` have written so far. Reading finds the end of the input. |
+| `Env` | has no variables and no arguments but those from `env.set(name, value)` and `env.set_args([str])` |
 | `Random`, `Declassify` | as in a program |
 
-`reply`, `sent` and `printed` are errors anywhere but directly in the body of a `test`. On macOS the kernel also keeps a test from the network and from files outside its directory.
+`reply`, `sent`, `printed`, `set` and `set_args` are errors anywhere but directly in the body of a `test`. On macOS the kernel also keeps a test from the network and from files outside its directory.
 
 Declarations may appear in any order. Fields and variants are separated by commas or newlines. Every top-level name in a module must be unique, and may not reuse a built-in type or function name. A struct may not exceed 64 KB, not counting what its strings, arrays, maps and enums point to. It may not contain itself directly or through `?`, `!` or another struct; go through an array, a map or an enum. Everything in a module can be used by its importers.
 
@@ -233,8 +234,8 @@ fn main(io: Console, fs: Files) -> void! { ... }
 |---|---|
 | `Console` | `print(s)` adds a newline, `write(s)`, `error(s)` to stderr with a newline, `read_line() -> str?` without the newline, `read_secret() -> secret str?` with terminal echo off |
 | `Files` | `read(p) -> str!`, `read_secret(p) -> secret str!`, `write(p, s) -> void!`, `append(p, s) -> void!`, `rename(from, to) -> void!`, `remove(p) -> void!` (files only), `make_dir(p) -> void!`, `remove_dir(p) -> void!` (empty only), `exists(p) -> bool`, `is_file(p) -> bool`, `is_dir(p) -> bool`, `is_link(p) -> bool`, `size(p) -> int!` in bytes (files only), `modified(p) -> int!` Unix time in ms, `list(p) -> [str]!` sorted bare names, `only(dir) -> Files!`, `readonly() -> Files` |
-| `Net` | `get(url) -> Response!`, `send(method, url, headers, body) -> Response!`, `only(host) -> Net!`, `with_header(name, value, d) -> Net!` |
-| `Env` | `args() -> [str]` without the program name, `get(name) -> str?`, `secret(name) -> secret str?` |
+| `Net` | `get(url) -> Response!`, `send(method, url, headers, body) -> Response!`, `only(host) -> Net!`, `none() -> Net`, `timeout(ms) -> Net`, `with_header(name, value, d) -> Net!` |
+| `Env` | `args() -> [str]` without the program name, `get(name) -> str?`, `secret(name) -> secret str?`, `only(names) -> Env` |
 | `Clock` | `now() -> int` Unix time in ms, `ticks() -> int` monotonic ns, `sleep(ms)`, which returns at once when `ms` is not above 0 |
 | `Random` | `int(lo, hi) -> int` with both ends included, `bytes(n) -> secret str`; from the operating system's secure generator |
 | `Declassify` | `reveal(x)` turns `secret T` into `T` |
@@ -243,16 +244,22 @@ fn main(io: Console, fs: Files) -> void! { ... }
 
 `rename` replaces a file at `to` in one step: others see the old one or the new one, never a part. It does not wait for the disk, and it fails between file systems. Both paths follow the rules above. A link is itself moved or replaced, also when a `/` follows its name, and a confined `Files` refuses to move a link. Without confinement, everything but `rename`, `remove`, `remove_dir` and `is_link` follows links. A confined `Files` can tell with `is_link` that a name is a link, and nothing more.
 
+`env.only(names)` gives an `Env` that finds only the variables in the array `names`; others are `none`, as if they were not set, and `args()` is empty. It can only narrow: names that the `Env` it came from does not allow stay out.
+
+`env.get` does not read secrets: a name that ends in `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `_PASS`, `PASSPHRASE` or `CREDENTIALS`, in any case, or that stands as a literal in an `env.secret` anywhere in the program, the modules it imports included. A literal name like that is a compile error, and one that is worked out at run time is a trap, whether the variable is set or not. A secret under any other name, such as a password in `DATABASE_URL`, is plain text to `get` until the program reads it with `secret`. If a value with such a name is no secret, `d.reveal` makes it public.
+
 ### Network
 
 `Net` makes HTTP requests. `send` takes the method (`GET HEAD POST PUT PATCH DELETE OPTIONS`), a full URL, headers as `[str: str]` and a body; `get(url)` is short for the common case. Both give `Response { status: int, headers: [str: str], body: str }`, a type that is known in every module unless the module defines its own. Header names are in lower case, and a repeated header is joined with `, `. A response with any status is `ok`.
 
 - URLs must be `https`. Plain `http` works only to `localhost`, `127.0.0.1` and `[::1]`, or to an origin that was named with `http://`. A user name, a password or an IPv6 zone in a URL is refused.
 - `only(host)` gives a `Net` that talks to one origin: scheme, host and port. `api.example.com` stands for `https://api.example.com:443`. It can only narrow. `--allow Net=host` does the same for the whole program, and may be given for several hosts: `Net=a.com,Net=b.com`. The names are compared exactly; subdomains are other hosts. The limit is on names, not addresses: whoever controls the name decides which machine answers.
+- `none()` gives a `Net` that refuses every request, for a function that asks for a `Net` it should not need.
 - `with_header(name, value, d)` gives a `Net` that adds a header to every request. The value may be secret, and no method gives it back. It takes a `Declassify` because the value leaves the program, and works only on a `Net` with a single origin that is `https` or this machine. That host sees the value and could repeat it in a response, which is public.
 - `get` follows up to 10 redirects, each checked against the same limits, and never from `https` to `http`. `send` returns a redirect as it is, whatever the method. The path is sent as written, `..` included.
 - `host`, `content-length`, `transfer-encoding`, `connection`, `expect`, `upgrade`, `te`, `trailer` and `proxy-…` cannot be set, and no header can hold a line break or be only spaces.
 - Certificates are always checked, with TLS 1.2 or later. There is no way to turn that off.
+- `timeout(ms)` gives a `Net` whose requests fail after `ms` milliseconds in total, redirects included. It can only shorten the limit. An `ms` that is not above 0 is a trap.
 - A request fails after 20 seconds without a connection, after 5 minutes in total, redirects included, or when the response is over 100 MB unpacked. There are no cookies. The proxy variables that curl reads, such as `https_proxy`, work, except for this machine.
 - Requests are made by the system's libcurl (7.63 or later), which is loaded when a program with `Net` starts. Without it every request is an `err`. libcurl keeps its own copies of what it sends, which are not wiped.
 
@@ -298,23 +305,27 @@ Compile errors look like `file:line:col: error: message` and exit with 1. Indepe
 
 ### Audit
 
-`sotto audit` prints three lists:
+`sotto audit` prints three lists, and a fourth one, the addresses, for a program with `Net`:
 
 ```
 capabilities: Console, Net
 given to other modules:
   lib/api.sot fetch(net) gets Net, only "a.example", with_header "authorization", from main.sot
   lib/log.sot send(net) gets Net, in full, from main.sot
+addresses in the text:
+  lib/api.sot "https://a.example/users"
 used:
   Net.only "a.example"               main.sot:5:13
 ```
 
 - The second has a line for every parameter through which a module gets a capability from another module, the standard library included. Capabilities of `main` are followed through calls, `let`, `?`, `match` and `?? return`. The narrowing is shown in the order it was done, and `in full` means all that `main` was given. If a function is called in several ways, all are listed: `in full; or only "a.example"`.
 - What the compiler does not follow is `limits not known`: a capability from a `var`, a struct, an array, an `if` value or the result of a function. A host or directory that is not a literal or a `const` is `(decided at run time)`. `not reached from main` means that no call leads there.
-- `Files` and `Net` have limits; for the other capabilities only the name is shown. A type with capabilities inside is shown as `Kit with Net inside`.
+- `Files`, `Net` and `Env` have limits; for the other capabilities only the name is shown. `timeout` is not shown as one.
+- `addresses in the text` lists every piece of a string that looks like a URL or a host, with the module that has it, whether it is used for a request or not. It can list too much, such as a path in JSON, and misses an address that is put together from parts, so it helps to read honest code. What holds back other code is `only` and `none`.
+- `Env.get` and `Env.secret` are shown with the name that they read. A type with capabilities inside is shown as `Kit with Net inside`.
 - The name of a file with unusual characters is in quotes. A file of the program below a directory `std` starts with `./`; only the standard library is called `std/...`.
 - This list is sorted by name and has no line numbers, so two versions of a program can be compared with `diff`. `--json` has the positions, as `given`.
 
-## 12. Not in 0.5
+## 12. Not in 0.6
 
 Generics, closures, methods on your own types, threads, HTTP servers and other network protocols, private module members, a package manager.

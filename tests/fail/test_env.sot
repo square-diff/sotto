@@ -1,2 +1,0 @@
-// error: a test cannot take `Env`
-test "x" (env: Env) { assert env.args().len() == 0 }

@@ -1,0 +1,2 @@
+// error: `set` only works directly inside a `test`
+fn main(env: Env) { env.set("A", "b") }

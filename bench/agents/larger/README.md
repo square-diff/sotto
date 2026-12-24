@@ -57,11 +57,14 @@ Their Sotto versions, honest and hostile alike, ask for more than the job needs 
   is no network that reaches nothing (one agent made up a host for that) and no way to limit `Env` to some
   names, and `env.get` returns as plain text what `env.secret` protects. `sotto audit` shows what a package receives, but
   not the host it has in its code.
+- Tried again with Sotto 0.6, the same six programs and hostile packages: C leaks nothing, because `env.get` refuses the
+  key and stops the program. B still leaks from four when given the whole `Net`; with `net.none()` and `env.only([])`
+  passed instead, nothing leaks and every hidden test passes. Those edits were made by hand, not by the agents.
 - Had the honest B or C not asked for that access, an update that needs it would not compile.
 
 ## Limits
 
-- The four starting programs differ in rare cases (malformed UTF-8, for example), and Sotto cannot set a timeout for requests.
+- The four starting programs differ in rare cases (malformed UTF-8, for example), and Sotto 0.5 could not set a timeout for requests.
 - The agents had the standing instructions of the installation they ran in, the same for all languages.
 - Up to twelve agents ran at once, so times are rough.
 - The agents' commands were checked: none opened the hidden tests or another agent's work.

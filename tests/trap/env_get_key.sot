@@ -1,0 +1,2 @@
+// trap: Env.get: `API_KEY` may hold a secret
+fn main(io: Console, env: Env) { io.print(env.get("API" + "_KEY") ?? "") }

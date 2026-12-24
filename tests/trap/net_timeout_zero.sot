@@ -1,0 +1,2 @@
+// trap: a time limit must be above 0
+fn main(net: Net) { let n = net.timeout(0) }

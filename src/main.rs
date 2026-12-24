@@ -37,7 +37,7 @@ extern "C" fn stop(sig: i32) {
 }
 
 const USAGE: &str = "\
-Sotto 0.5.1
+Sotto 0.6.0
 
   sotto run file.sot [args]       compile and run
   sotto build file.sot [-o out]   compile to a program
@@ -393,7 +393,11 @@ fn audit(file: &str, opt: &Options) {
                 json(&g.to), json(&g.function), json(&g.param), json(&g.ty), list(&g.holds), list(&g.limits), json(&g.from), g.line, g.col
             )
         }).collect();
-        println!("{{\"ok\":true,\"capabilities\":[{}],\"given\":[{}],\"uses\":[{}]}}", caps.join(","), grants.join(","), uses.join(","));
+        let addresses: Vec<_> = out.addresses.iter().map(|(m, a)| format!("{{\"file\":{},\"address\":{}}}", json(m), json(a))).collect();
+        println!(
+            "{{\"ok\":true,\"capabilities\":[{}],\"given\":[{}],\"addresses\":[{}],\"uses\":[{}]}}",
+            caps.join(","), grants.join(","), addresses.join(","), uses.join(",")
+        );
         return;
     }
     println!("capabilities: {}", if caps.is_empty() { "none".into() } else { caps.join(", ") });
@@ -406,6 +410,10 @@ fn audit(file: &str, opt: &Options) {
     given.dedup();
     println!("given to other modules:{}", if given.is_empty() { " none" } else { "" });
     given.iter().for_each(|g| println!("{}", g));
+    if out.caps.contains(&Cap::Net) {
+        println!("addresses in the text:{}", if out.addresses.is_empty() { " none" } else { "" });
+        out.addresses.iter().for_each(|(m, a)| println!("  {} {}", in_line(m), a));
+    }
     println!("used:{}", if out.uses.is_empty() { " none" } else { "" });
     for u in &out.uses {
         let what = u.value.iter().fold(u.call.clone(), |c, v| c + " " + v);

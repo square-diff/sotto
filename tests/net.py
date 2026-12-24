@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks `Net` against servers on this machine, some of them hostile. Needs no internet.
 SAN=1 builds the programs with address and undefined-behaviour checks (macOS)."""
-import gzip, http.server, os, ssl, subprocess, sys, tempfile, threading
+import gzip, http.server, os, ssl, subprocess, sys, tempfile, threading, time
 
 sotto = os.environ.get("SOTTO", os.path.join(os.path.dirname(os.path.abspath(__file__)), "../target/release/sotto"))
 os.chdir(tempfile.mkdtemp())
@@ -27,6 +27,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path == "/gzip": self.reply(200, gzip.compress(b"unpacked"), [("Content-Encoding", "gzip")])
         elif path == "/bomb": self.reply(200, bomb, [("Content-Encoding", "gzip")])
         elif path == "/zero": self.reply(200, b"a\0b\xff")
+        elif path == "/slow": time.sleep(3)
         elif path == "/missing": self.reply(404, b"no such page")
         elif path == "/short":
             self.send_response(200); self.send_header("Content-Length", "100"); self.end_headers()
@@ -115,6 +116,11 @@ assert gets(a + "/", env={"http_proxy": b, "ALL_PROXY": b}) == "200 GET / \n" an
 # ---- failures are errors
 assert "error: GET" in gets("http://127.0.0.1:1/")
 assert "error: GET" in gets(a + "/short")
+# A shorter time limit holds, and a longer one after it does not undo it.
+start = time.time()
+out = run('  show(io, net.timeout(300).timeout(60000).get("%s/slow"))\n  show(io, net.timeout(60000).get("%s/x"))' % (a, a))
+assert "error: GET" in out and out.endswith("200 GET /x \n") and time.time() - start < 60, out
+assert "error: GET" in run('  show(io, net.none().get("%s/x"))' % a) and not seen
 assert "over 100 MB" in gets(a + "/bomb")
 assert "error: GET" in gets(a + "/loop") and len(seen) == 11, seen
 for url, why in [("", "full URL"), ("x", "full URL"), ("/x", "full URL"), ("https://", "full URL"), ("file:///etc/passwd", "full URL"),

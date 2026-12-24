@@ -126,6 +126,7 @@ fn use_files(fs: Files, io: Console) -> bool { return fs.exists("x") }
 fn change(net: mut Net) { net = net.only("c.example") ?? return }
 fn log(io: Console) { io.print("x") }
 fn maybe(net: Net!) { }
+fn vars(env: Env) { }
 ''')
 def audit(body, extra=""):
     write("audit.sot", 'use "in/helper.sot" as h\nconst HOST = "const.example"\n%s\nfn main(io: Console, net: Net, fs: Files, env: Env, d: Declassify) -> void! {\n%s\n  return ok()\n}\n' % (extra, body))
@@ -133,7 +134,7 @@ def audit(body, extra=""):
     assert code == 0, err
     at = json.loads(run("audit", "--json", "audit.sot")[1])
     assert at["ok"] and all(g["line"] > 0 for g in at["given"])
-    return [l.strip().replace("in/helper.sot ", "") for l in out.split("given to other modules:")[1].split("used:")[0].strip().split("\n") if not l.strip().startswith("std/")]
+    return [l.strip().replace("in/helper.sot ", "") for l in out.split("given to other modules:")[1].split("addresses in the text:")[0].strip().split("\n") if not l.strip().startswith("std/")]
 def fetch(value, **kw):
     return audit("  let _ = h.fetch(%s)" % value, **kw)
 def says(limits): return ["fetch(net) gets Net, %s, from audit.sot" % limits]
@@ -165,6 +166,16 @@ deep = "fn go(f: Files, io: Console, n: int) {\n  let _ = h.use_files(f, io)\n  
 assert audit("  go(fs, io, 3)", extra=deep)[0] == "use_files(fs) gets Files, limits not known, too many ways to follow, from audit.sot"
 assert audit('  match net.only("a.example") { ok(n) => { let _ = h.fetch(n) } err(_) => { } }') == says('only "a.example"')
 assert audit('  h.maybe(net.only("a.example"))') == ['maybe(net) gets Net!, only "a.example", from audit.sot']
+assert audit("  let _ = h.fetch(net.none())") == says("none")
+assert audit("  let _ = h.fetch(net.timeout(5))") == says("in full")
+assert audit('  h.vars(env.only(["A", HOST]))\n  h.vars(env)') == ['vars(env) gets Env, in full, from audit.sot', 'vars(env) gets Env, only ["A", "const.example"], from audit.sot']
+assert audit('  let n = ["A"]\n  h.vars(env.only(n))') == ["vars(env) gets Env, only (decided at run time), from audit.sot"]
+# Addresses, wherever they are in the text.
+audit('  let port = "127.0.0.1:80"\n  io.print("a.json 1.5 {port} https://")\n  let _ = net.get("http://{HOST}/x")\n  let _ = env.get("HOME")')
+out = run("audit", "audit.sot")[1]
+assert '\naddresses in the text:\n  audit.sot "127.0.0.1:80"\n  audit.sot "const.example"\n  in/helper.sot "c.example"\n  in/helper.sot "https://a.example/"\nused:' in out, out
+assert '  Env.get "HOME"  ' in out, out
+assert "addresses" not in run("audit", "read.sot")[1]
 assert audit("") == []
 assert "given to other modules: none" in run("audit", "read.sot")[1]
 # Names of files cannot pass for something else.
