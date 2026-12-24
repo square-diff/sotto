@@ -72,7 +72,7 @@ Module files must live in or below the directory of the file being compiled.
 
 ### Tests
 
-`sotto test` runs the tests of the file it is given and of every module that it imports, except those of the standard library. Each test is a process of its own. It may take any capability but `Env`, each at most once:
+`sotto test` runs the tests of the file it is given and of every module that it imports, except those of the standard library. Each test is a process of its own, and fails when it runs for over 10 seconds. It may take any capability but `Env`, each at most once:
 
 | | In a test |
 |---|---|

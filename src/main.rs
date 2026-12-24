@@ -5,7 +5,7 @@ mod syntax;
 use gen::{Cap, Limits, Module, Output, CAPS};
 use std::collections::HashMap;
 use std::io::Write;
-use std::os::unix::{fs::DirBuilderExt, process::ExitStatusExt};
+use std::os::unix::{fs::DirBuilderExt, process::CommandExt, process::ExitStatusExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{exit, Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering::SeqCst};
@@ -14,10 +14,14 @@ use syntax::{Error, Item, Pos};
 extern "C" {
     fn signal(sig: i32, handler: usize) -> usize;
     fn kill(pid: i32, sig: i32) -> i32;
+    fn alarm(seconds: u32) -> u32;
 }
 const SIGHUP: i32 = 1;
 const SIGKILL: i32 = 9;
+const SIGALRM: i32 = 14;
 const SIGTERM: i32 = 15;
+/// shortcut: one limit for every test, an option when someone has slower ones.
+const TEST_SECONDS: u32 = 10;
 const SIGINT: i32 = 2;
 const SIG_IGN: usize = 1;
 
@@ -33,7 +37,7 @@ extern "C" fn stop(sig: i32) {
 }
 
 const USAGE: &str = "\
-Sotto 0.5.0
+Sotto 0.5.1
 
   sotto run file.sot [args]       compile and run
   sotto build file.sot [-o out]   compile to a program
@@ -318,7 +322,14 @@ fn test(file: &str, mut opt: Options) {
     for (i, (module, name)) in out.tests.iter().enumerate() {
         make_dir(&files.join(i.to_string()));
         // One process each, so a trap ends only its own test.
-        let child = Command::new(&exe).arg(i.to_string()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+        let mut run = Command::new(&exe);
+        run.arg(i.to_string()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        // The alarm outlives the start of the program and ends it.
+        let limited = || unsafe {
+            alarm(TEST_SECONDS);
+            Ok(())
+        };
+        let child = unsafe { run.pre_exec(limited) }.spawn();
         if let Ok(c) = &child {
             CHILD.store(c.id() as i32, SeqCst);
             if STOP.load(SeqCst) > 0 {
@@ -336,7 +347,10 @@ fn test(file: &str, mut opt: Options) {
             die(e)
         });
         let file = &src.mods[*module].file;
-        let (ok, why) = (r.status.success(), String::from_utf8_lossy(&r.stderr).trim().to_string());
+        let (ok, mut why) = (r.status.success(), String::from_utf8_lossy(&r.stderr).trim().to_string());
+        if r.status.signal() == Some(SIGALRM) {
+            why = format!("{}\nstopped: it ran for over {} seconds", why, TEST_SECONDS).trim().to_string();
+        }
         failed += !ok as u32;
         if opt.json {
             rows.push(format!("{{\"file\":{},\"name\":{},\"ok\":{},\"output\":{}}}", json(file), json(name), ok, json(&why)));

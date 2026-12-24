@@ -56,6 +56,11 @@ assert [(t["file"], t["name"], t["ok"]) for t in rows][-1] == ("in/mod.sot", "in
 assert run("test", "--allow", "Files=in", "in/mod.sot")[0] == 0 and not os.path.exists("in/f")
 assert os.listdir(os.environ["TMPDIR"]) == [], os.listdir(os.environ["TMPDIR"])
 
+# A test that never ends is stopped, and the next one runs. It takes 10 seconds, so the result is read at the end.
+write("endless.sot", 'test "loop" { while true { } }\ntest "after" { assert true }\n')
+os.mkdir("own")
+endless = subprocess.Popen([sotto, "test", "endless.sot"], stdout=subprocess.PIPE, text=True, env=dict(os.environ, TMPDIR=os.path.abspath("own")))
+
 # It goes away even when it is deeper than the limit on open files, and when something stops the run.
 write("deep.sot", '''test "deep" (fs: Files) {
   var at = fs
@@ -206,4 +211,6 @@ for caps in ["io: Console", "io: Console, fs: Files"]:
     except OSError: pass
     assert b"got 7" in seen and b"hunter2" not in seen, seen
     assert os.waitpid(pid, 0)[1] == 0
+out = endless.communicate(timeout=60)[0]
+assert "stopped: it ran for over 10 seconds" in out and "ok   after" in out and os.listdir("own") == [], out
 print("command line ok")
