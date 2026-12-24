@@ -1,4 +1,4 @@
-# Sotto language reference, version 0.7
+# Sotto language reference, version 0.8
 
 Sotto is a small, statically typed language that compiles to native code. It is meant for code
 that agents write and experienced developers review: the syntax is familiar, there is one way to
@@ -296,6 +296,7 @@ sotto test file.sot       // its tests, and those of the modules it imports
 sotto prove file.sot      // which checks are proved, and which run
 sotto audit file.sot      // what the program can touch, and where
 sotto diff old.sot new.sot // what changed between two versions of a program
+sotto merge base.sot ours.sot theirs.sot [-o out.sot] // combine two changes to a file
 sotto emit file.sot       // print the generated C
 sotto guide               // the language on one page
 ```
@@ -353,6 +354,25 @@ comments, layout or order:
 - Modules are matched by their path from the directory of the file that is given, and those two files with each other. Files that nothing imports are not compared.
 - Control characters in the lines shown are replaced by `�`.
 
-## 12. Not in 0.7
+### Merge
+
+`sotto merge base.sot ours.sot theirs.sot` combines two changes to one file, and prints the result or writes it to the file after `-o`. `git merge` can use it for every `.sot` file, and can refuse a result that does not compile or fails its tests. In a repository with the program `main.sot`, run once:
+
+```
+echo '*.sot merge=sotto' >> .gitattributes
+git config merge.sotto.name 'by definition'
+git config merge.sotto.driver 'sotto merge %O %A %B -o %A'
+printf '#!/bin/sh\nsotto check main.sot && sotto test main.sot\n' > .git/hooks/pre-merge-commit
+chmod +x .git/hooks/pre-merge-commit
+```
+
+- Definitions are matched by name, or by content when one side renamed them. Changes to different definitions never conflict, wherever they stand: two functions added at the same place are both kept.
+- Two changes to one definition are merged line by line, as git does. If they touch the same lines, or if one side changes what the other removed, both are kept between `<<<<<<<` and `>>>>>>>`, the command names the definition and exits with 1.
+- The comments right above a definition are a part of it. The order is that of ours, or that of theirs if only theirs has moved something.
+- A file that does not parse, or that has two definitions on one line, is merged by lines alone. A result that does not parse exits with 1.
+- `sotto merge` sees one file at a time, so it cannot tell whether the program still compiles. The hook does. When it refuses, the merge is left open: fix the program and commit, or run `git merge --abort`. Git runs that hook only for a merge without conflicts. After solving conflicts, and after a rebase, run the two commands yourself.
+- `.gitattributes` is shared with the repository; the other settings are not, so each copy needs them. A merge made on a server such as GitHub uses neither.
+
+## 12. Not in 0.8
 
 Generics, closures, methods on your own types, threads, HTTP servers and other network protocols, private module members, a package manager.

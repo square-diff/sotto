@@ -16,8 +16,12 @@ if [ "$1" != --one ]; then
   echo "$(($# - bad)) of $# passed"
   if [ -n "$all" ]; then
     python3 tests/net.py &
+    net=$!
+    python3 tests/merge.py &
+    merge=$!
     python3 tests/cli.py || bad=1
-    wait $! || bad=1
+    wait $net || bad=1
+    wait $merge || bad=1
   fi
   [ "$bad" = 0 ]
   exit

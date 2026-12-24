@@ -12,19 +12,19 @@ struct Version {
     /// The lines of each module of its own, by name.
     text: Vec<(String, Vec<String>)>,
 }
-struct Def {
-    module: String,
-    label: String,
+pub struct Def {
+    pub module: String,
+    pub label: String,
     /// The definition without places, comments and layout, and the same without its name.
-    code: String,
-    nameless: Option<String>,
+    pub code: String,
+    pub nameless: Option<String>,
     /// Its first line, counted from 0, and the line after its last.
-    from: usize,
-    to: usize,
+    pub from: usize,
+    pub to: usize,
 }
 
 /// A line as a terminal can show it without being told what to do.
-fn plain(line: &[u8]) -> String {
+pub fn plain(line: &[u8]) -> String {
     let s = String::from_utf8_lossy(line);
     s.trim_end().chars().map(|c| if c.is_control() && c != '\t' { '\u{fffd}' } else { c }).collect()
 }
@@ -54,6 +54,41 @@ fn def(module: &str, pos: Pos, item: &Item, to: usize) -> Def {
     Def { module: module.to_string(), label: format!("{} {}", word, name), code, nameless, from: pos.line as usize - 1, to }
 }
 
+/// The definitions of a module, given its lines.
+pub fn defs(module: &str, items: &[(Pos, Item)], lines: &[String]) -> Vec<Def> {
+    items.iter().enumerate().map(|(n, (pos, item))| {
+        // Comments above the next definition are not a part of this one.
+        let mut to = items.get(n + 1).map_or(lines.len(), |next| next.0.line as usize - 1).max(pos.line as usize);
+        while to > pos.line as usize && (lines[to - 1].trim().is_empty() || lines[to - 1].trim().starts_with("//")) {
+            to -= 1;
+        }
+        def(module, *pos, item, to)
+    }).collect()
+}
+
+/// For each definition in `b` the one in `a` that it was: the same one, then one with a new name, then one in another module.
+pub fn pairs(a: &[&Def], b: &[&Def]) -> Vec<Option<usize>> {
+    let mut pair: Vec<Option<usize>> = vec![None; b.len()];
+    let mut left = vec![true; a.len()];
+    let ways: [&dyn Fn(&Def, &Def) -> bool; 4] = [
+        &|x, y| x.module == y.module && x.label == y.label && x.code == y.code,
+        &|x, y| x.module == y.module && x.label == y.label,
+        &|x, y| x.module == y.module && x.nameless.is_some() && x.nameless == y.nameless,
+        &|x, y| x.module != y.module && !x.label.starts_with("use ") && x.code == y.code,
+    ];
+    for same in ways {
+        for (j, y) in b.iter().enumerate() {
+            if pair[j].is_none() {
+                pair[j] = (0..a.len()).find(|i| left[*i] && same(a[*i], y));
+                if let Some(i) = pair[j] {
+                    left[i] = false;
+                }
+            }
+        }
+    }
+    pair
+}
+
 fn version(file: &str, opt: &Options) -> Version {
     let main = has_main(file);
     let (src, out) = compile(file, !main, opt);
@@ -61,14 +96,7 @@ fn version(file: &str, opt: &Options) -> Version {
     let mut v = Version { access: access(&src, &out, &names, main), defs: vec![], text: vec![] };
     for (i, m) in src.mods.iter().enumerate().filter(|(i, m)| *i == 0 || !m.builtin) {
         let lines: Vec<String> = src.text[i].split(|b| *b == b'\n').map(plain).collect();
-        for (n, (pos, item)) in m.items.iter().enumerate() {
-            // Comments above the next definition are not a part of this one.
-            let mut to = m.items.get(n + 1).map_or(lines.len(), |next| next.0.line as usize - 1).max(pos.line as usize);
-            while to > pos.line as usize && (lines[to - 1].trim().is_empty() || lines[to - 1].trim().starts_with("//")) {
-                to -= 1;
-            }
-            v.defs.push(def(&names[i], *pos, item, to));
-        }
+        v.defs.extend(defs(&names[i], &m.items, &lines));
         v.text.push((names[i].clone(), lines));
     }
     v
@@ -105,7 +133,7 @@ fn access(src: &Sources, out: &Output, names: &[String], main: bool) -> BTreeSet
 }
 
 /// The lines that differ: whether each is new, and its place in `a` or `b`.
-fn lines(a: &[String], b: &[String]) -> Vec<(bool, usize)> {
+pub fn lines<T: PartialEq>(a: &[T], b: &[T]) -> Vec<(bool, usize)> {
     let start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
     let end = a[start..].iter().rev().zip(b[start..].iter().rev()).take_while(|(x, y)| x == y).count();
     let (n, m) = (a.len() - end - start, b.len() - end - start);
@@ -158,23 +186,7 @@ pub(crate) fn diff(old: &str, new: &str, opt: &Options) {
     // Two lines about the same thing stand together, the old one first.
     access.sort_by_key(|(l, sign)| (l.split(" gets ").next().unwrap().to_string(), *sign == '+', l.to_string()));
 
-    // Pairs of definitions: the same one, then one with a new name, then one in another module.
-    let mut pair: Vec<Option<usize>> = vec![None; b.defs.len()];
-    let mut left: Vec<bool> = vec![true; a.defs.len()];
-    let ways: [&dyn Fn(&Def, &Def) -> bool; 4] = [
-        &|x, y| x.module == y.module && x.label == y.label && x.code == y.code,
-        &|x, y| x.module == y.module && x.label == y.label,
-        &|x, y| x.module == y.module && x.nameless.is_some() && x.nameless == y.nameless,
-        &|x, y| !x.label.starts_with("use ") && x.code == y.code,
-    ];
-    for same in ways {
-        for (j, y) in b.defs.iter().enumerate().filter(|(j, _)| pair[*j].is_none()).collect::<Vec<_>>() {
-            if let Some(i) = (0..a.defs.len()).find(|i| left[*i] && same(&a.defs[*i], y)) {
-                left[i] = false;
-                pair[j] = Some(i);
-            }
-        }
-    }
+    let pair = pairs(&a.defs.iter().collect::<Vec<_>>(), &b.defs.iter().collect::<Vec<_>>());
     let text = |v: &Version, d: &Def| v.text.iter().find(|t| t.0 == d.module).map_or(vec![], |t| t.1[d.from..d.to].to_vec());
     struct Row<'a> {
         what: &'a str,
@@ -183,7 +195,7 @@ pub(crate) fn diff(old: &str, new: &str, opt: &Options) {
         lines: Vec<(bool, usize, String)>,
     }
     let mut rows: Vec<Row> = vec![];
-    for (x, _) in a.defs.iter().zip(&left).filter(|(_, left)| **left) {
+    for (_, x) in a.defs.iter().enumerate().filter(|(i, _)| !pair.contains(&Some(*i))) {
         rows.push(Row { what: "removed", old: Some(x), new: None, lines: vec![] });
     }
     for (j, y) in b.defs.iter().enumerate() {

@@ -215,5 +215,6 @@ fn check(given: secret str, want: secret str, d: Declassify) -> bool {
 
 `sotto check f.sot` (all type errors at once; a syntax error comes alone), `sotto run f.sot args`, `sotto test f.sot`,
 `sotto build f.sot -o out`, `sotto prove f.sot`, `sotto audit f.sot` (what each module is given, addresses in its text, and every use),
-`sotto diff old/main.sot new/main.sot` (changed access first, then changed definitions; no git needed). Before the file: `--json`, `--allow Console,Files=dir,Net=host`.
+`sotto diff old/main.sot new/main.sot` (changed access first, then changed definitions; no git needed),
+`sotto merge base.sot ours.sot theirs.sot -o out.sot` (two changes to a file, by definition; the reference shows how `git merge` can use it). Before the file: `--json`, `--allow Console,Files=dir,Net=host`.
 With `Files=dir`, paths in the program start from `dir`: `fs.read("a.txt")` reads `dir/a.txt`.

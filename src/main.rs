@@ -1,5 +1,6 @@
 mod diff;
 mod gen;
+mod merge;
 mod prove;
 mod syntax;
 
@@ -38,7 +39,7 @@ extern "C" fn stop(sig: i32) {
 }
 
 const USAGE: &str = "\
-Sotto 0.7.0
+Sotto 0.8.0
 
   sotto run file.sot [args]       compile and run
   sotto build file.sot [-o out]   compile to a program
@@ -47,6 +48,8 @@ Sotto 0.7.0
   sotto prove file.sot            list the checks that are left to run time
   sotto audit file.sot            show what a program and its modules can touch
   sotto diff old.sot new.sot      show what changed between two versions of a program
+  sotto merge base.sot ours.sot theirs.sot [-o out.sot]
+                                  combine two changes to one file; `git merge` can use it
   sotto emit file.sot             print the generated C
   sotto guide                     print the whole language on one page
 
@@ -473,7 +476,7 @@ fn cli() {
                 opt.allow = Some(caps);
                 opt.limits = limits;
             }
-            "-o" if cmd == "build" => out = Some(value()),
+            "-o" if cmd == "build" || cmd == "merge" => out = Some(value()),
             _ => die(format!("unknown option `{}`; options go before the file\n\n{}", flag, USAGE)),
         }
     }
@@ -481,16 +484,23 @@ fn cli() {
         "guide" => return print!("{}", include_str!("../docs/guide.md")),
         "" | "help" | "--help" | "-h" => return print!("{}", USAGE),
         "version" | "--version" | "-V" => return println!("sotto {}", env!("CARGO_PKG_VERSION")),
-        "run" | "build" | "check" | "test" | "audit" | "prove" | "diff" | "emit" => {}
+        "run" | "build" | "check" | "test" | "audit" | "prove" | "diff" | "merge" | "emit" => {}
         _ => die(format!("unknown command `{}`\n\n{}", cmd, USAGE)),
     }
     if args.is_empty() {
         die(format!("`sotto {}` needs a file", cmd));
     }
     let file = args.remove(0);
-    if cmd == "build" && args.first().map_or(false, |a| a == "-o") && args.len() == 2 {
+    let files = if cmd == "merge" { 2 } else { 0 };
+    if (cmd == "build" || cmd == "merge") && args.get(files).map_or(false, |a| a == "-o") && args.len() == files + 2 {
         out = args.pop();
-        args.clear();
+        args.pop();
+    }
+    if cmd == "merge" {
+        match &args[..] {
+            [ours, theirs] => return merge::merge(&file, ours, theirs, out),
+            _ => die("`sotto merge` needs three files: the version that both started from, ours and theirs"),
+        }
     }
     if cmd == "diff" {
         match &args[..] {
