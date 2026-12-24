@@ -197,8 +197,9 @@ fn main(io: Console, env: Env, net: Net, d: Declassify) -> void! {
 
 ## Secrets
 
-Read keys and passwords with `env.secret`. `env.get` refuses names that end in `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `_PASS`,
-`PASSPHRASE` or `CREDENTIALS`, and any name that the program also gives to `env.secret`.
+Read keys and passwords with `env.secret`. `env.get` refuses names with a word like `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASS` or `PAT`
+in them (`API_KEY`, `API_KEY_PROD`, but not `API_KEY_FILE`), any name that the program also gives to `env.secret`, and any value that is a URL
+with a password. So read `DATABASE_URL` with `env.secret`.
 
 `secret int`, `secret bool`, `secret str`. Public values become secret on their own; the way back is
 `d.reveal(x)` with a `Declassify`. Operators on a secret give a secret. A secret cannot be printed,

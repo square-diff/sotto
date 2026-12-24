@@ -94,7 +94,7 @@ not compile, "stops" that the program stops when it gets there, "silent" that it
 | Adding to a list while looping over it | silent | compile | silent | stops | n/a | n/a | **compile** |
 
 Default release settings; C warns about the forgotten case. Sotto protects a password or key that is read with
-`env.secret`, and `env.get` refuses names like `API_KEY`. One under another name, such as `DATABASE_URL`, can still be read as plain text.
+`env.secret`, and `env.get` refuses names like `API_KEY` and URLs with a password in them. One under a name that says nothing, or in a file, can still be read as plain text.
 
 ## Can agents write it?
 

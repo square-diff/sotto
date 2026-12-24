@@ -33,6 +33,29 @@ write("t.sot", 'test "good" { assert 1 == 1 }\ntest "bad" { assert 1 == 2 }\n')
 code, out, _ = run("test", "--json", "t.sot")
 assert code == 1 and [t["ok"] for t in json.loads(out)["tests"]] == [True, False]
 
+# ---- which variables `env.get` refuses: the compiler and the running program must agree
+hidden = """API_KEY api_key APIKEY API_KEY_PROD API_KEY2 KEY_1 GITHUB_PAT GITHUB_PAT_OLD GH_TOKEN TOKEN.old AWS_SESSION_TOKEN
+  DB_PASS PGPASS DBPASS PGPASSWORD MYSQL_PWD SECRET_SAUCE API_KEYS AWS_CREDENTIAL AWS_CREDENTIALS SSH_PASSPHRASE DB_PASSWORD_URL_X""".split()
+public = """HOME PATH PWD OLDPWD PAT PATH_2 COMPAT BYPASS_CACHE COMPASS MAX_TOKENS KEYBOARD KEYCLOAK_HOST TOKENIZERS_PARALLELISM
+  API_KEY_FILE TOKEN_URL PASSWORD_MIN_LENGTH AWS_ACCESS_KEY_ID SSH_AUTH_SOCK DATABASE_URL REGION""".split()
+names = hidden + public
+write("names.sot", "fn main(io: Console, env: Env) {\n" + "".join('  io.print(env.get("%s") ?? "")\n' % n for n in names) + "}\n")
+found = [names[e["line"] - 2] for e in json.loads(run("check", "--json", "names.sot")[1])["errors"]]
+assert found == hidden, set(found) ^ set(hidden)
+write("name.sot", 'fn main(io: Console, env: Env) { io.print(env.get(env.args()[0]) ?? "none") }\n')
+assert run("build", "name.sot", "-o", "name")[0] == 0
+def get(name, value):
+    r = subprocess.run(["./name", name], capture_output=True, text=True, env={name: value})
+    return r.returncode, r.stdout + r.stderr
+for n in names:
+    code, out = get(n, "v4lue")
+    assert (code, "v4lue" in out, "may hold a secret" in out) == ((101, False, True) if n in hidden else (0, True, False)), (n, out)
+for v in ["postgres://u:hunter2@h/db", "redis://:hunter2@h", "a, https://a.example amqp://u:hunter2@h:1/"]:
+    code, out = get("DATABASE_URL", v)
+    assert code == 101 and "URL with a password" in out and "hunter2" not in out, out
+for v in ["postgres://h:5432/db", "ssh://git@h/x", "https://h:80/@a", "https://h/?a=b:c@d", "a:b@c", ""]:
+    assert get("DATABASE_URL", v) == (0, v + "\n"), v
+
 # ---- tests get a world of their own
 os.environ["TMPDIR"] = os.path.realpath(tempfile.mkdtemp())
 write("in/mod.sot", 'test "inner" (fs: Files) {\n  fs.write("f", "x") ?? panic("w")\n  assert (fs.list(".") ?? []) == ["f"]\n}\n')

@@ -284,7 +284,23 @@ const BUILTINS: &[&str] = &[
 const TYPE_NAMES: &[&str] =
     &["int", "float", "bool", "str", "void", "Console", "Files", "Net", "Env", "Clock", "Random", "Declassify"];
 /// How the name of an environment variable ends that `env.get` refuses, because it holds a secret.
-const SECRET_ENDINGS: &[&str] = &["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "_PASS", "PASSPHRASE", "CREDENTIALS"];
+/// What a word in the name of a secret ends in. A leading `_` keeps out names like `BYPASS`, `PWD` and `COMPAT`.
+const SECRET_ENDINGS: &[&str] = &[
+    "KEY", "KEYS", "TOKEN", "SECRET", "SECRETS", "PASSWORD", "PASSWORDS", "PASSWD", "_PASS", "DBPASS", "PGPASS", "_PWD", "_PAT",
+    "PASSPHRASE", "CREDENTIAL", "CREDENTIALS",
+];
+/// Last words of names that only tell something about a secret, like `API_KEY_FILE`.
+const ABOUT_SECRETS: &[&str] = &[
+    "_FILE", "_PATH", "_DIR", "_URL", "_URI", "_ENDPOINT", "_HOST", "_NAME", "_ID", "_PREFIX", "_TYPE", "_HEADER", "_LENGTH", "_SIZE",
+    "_COUNT", "_LIMIT", "_TTL", "_EXPIRY", "_ENABLED", "_REQUIRED",
+];
+/// Whether a variable is a secret, going by its name. `env_hides` in runtime.c does the same for names made at run time.
+fn names_secret(name: &str) -> bool {
+    let name = name.to_ascii_uppercase().into_bytes();
+    let word_ends = |i: &usize| name.get(*i).map_or(true, |c| !c.is_ascii_alphabetic());
+    !ABOUT_SECRETS.iter().any(|e| name.ends_with(e.as_bytes()))
+        && (1..=name.len()).filter(word_ends).any(|i| SECRET_ENDINGS.iter().any(|e| name[..i].ends_with(e.as_bytes())))
+}
 /// The module behind `Net`, which main.rs adds to programs that use it.
 pub const HTTP: &str = "std/http";
 
@@ -672,7 +688,7 @@ impl<'a> Gen<'a> {
             self.report(Pos { file: 0, line: 1, col: 1 }, "no `fn main` in this file");
         }
         for (pos, name) in std::mem::take(&mut self.plain_env) {
-            if self.secret_env.contains(&name) || SECRET_ENDINGS.iter().any(|e| name.to_ascii_uppercase().ends_with(e)) {
+            if self.secret_env.contains(&name) || names_secret(&name) {
                 self.report(pos, format!("`{}` may hold a secret; read it with `env.secret`", name));
             }
         }
@@ -692,6 +708,7 @@ impl<'a> Gen<'a> {
         let mut c = include_str!("runtime.c")
             .replace("//ARRAY_OF_STR", &strs)
             .replace("$ENDINGS", &list(&mut SECRET_ENDINGS.iter().copied()))
+            .replace("$ABOUT", &list(&mut ABOUT_SECRETS.iter().copied()))
             .replace("$SECRETS", &list(&mut self.secret_env.iter().map(|s| &s[..])));
         if self.seen.contains(&Ty::Cap(Cap::Net)) {
             c += include_str!("net.c");
