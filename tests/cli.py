@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Checks the command line: --allow, --json, exit codes, and secrets typed at a terminal."""
-import json, os, pty, resource, shutil, signal, subprocess, sys, tempfile, time
+import json, os, pty, re, resource, shutil, signal, subprocess, sys, tempfile, time
+from concurrent.futures import ThreadPoolExecutor
 
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sotto = root + "/target/release/sotto"
@@ -32,6 +33,479 @@ assert json.loads(run("audit", "--json", "read.sot")[1])["capabilities"] == ["Co
 write("t.sot", 'test "good" { assert 1 == 1 }\ntest "bad" { assert 1 == 2 }\n')
 code, out, _ = run("test", "--json", "t.sot")
 assert code == 1 and [t["ok"] for t in json.loads(out)["tests"]] == [True, False]
+
+# ---- one syntax error for each definition, and none that only follow from another
+write("syn.sot", """fn a() { let x = }
+struct P { x int }
+fn good() -> int { return 1 }
+fn b(
+  x: int
+) {
+  let f = fn(y: int) -> int { return y }
+  let z = +
+}
+const = 1
+fn main() { let y: int = true }
+""")
+code, out, _ = run("check", "--json", "syn.sot")
+assert code == 1 and [e["line"] for e in json.loads(out)["errors"]] == [1, 2, 7, 10], out
+
+# ---- warnings: they do not fail a check, and only the main file can have unused functions
+write("lib_w.sot", "fn spare() -> int {\n  return 1\n  return 2\n}\nfn used() { }\n")
+write("warn.sot", """use "lib_w.sot" as l
+fn before(a: int, b: int) -> bool { return a > b }
+fn small(n: int) -> bool { return n < 3 }
+fn loop_a() { loop_b() }
+fn loop_b() { loop_a() }
+fn helper() -> int { return 1 }
+fn main(io: Console) {
+  var xs = [1]
+  xs.sort_by(before)
+  assert small(xs[0])
+  l.used()
+  while true { io.print("x") }
+  io.print("never")
+  io.print("reported once")
+}
+test "t" { assert helper() == 1 }
+""")
+code, out, _ = run("check", "--json", "warn.sot")
+r = json.loads(out)
+assert code == 0 and r["ok"] and [(w["file"], w["line"]) for w in r["warnings"]] == [("warn.sot", 4), ("warn.sot", 5), ("warn.sot", 13), ("lib_w.sot", 3)], out
+code, out, err = run("check", "warn.sot")
+assert code == 0 and out == "" and "warn.sot:4:1: warning: `loop_a` is never used" in err, err
+assert run("check", "lib_w.sot")[2].count("warning") == 1
+
+# ---- `check` skips proofs that nobody asked for, but not those of `prove`
+write("asked.sot", "fn f(k: int) requires k >= 0 {\n  var n = 0\n  while n < k { n += 1 }\n  prove n == k\n}\nfn main() { f(3) }\n")
+assert run("check", "asked.sot") == (0, "", ""), run("check", "asked.sot")
+write("asked.sot", "fn f(k: int) requires k >= 0 {\n  var n = 0\n  while n < k { n += 1 }\n  prove n < k\n}\nfn main() { f(3) }\n")
+assert run("check", "asked.sot")[0] == 1
+
+# ---- tests by name
+write("some.sot", 'test "adds one" { assert true }\ntest "adds two" { assert true }\ntest "fails" { assert false }\n')
+assert run("test", "some.sot", "adds") == (0, "ok   adds one\nok   adds two\n2 passed, 0 failed\n", "")
+assert run("test", "some.sot", "two")[1] == "ok   adds two\n1 passed, 0 failed\n"
+code, out, err = run("test", "some.sot", "nothing")
+assert code == 1 and "no test has `nothing` in its name" in err
+assert run("test", "some.sot", "a", "b")[0] == 1
+
+# ---- fmt
+neat = """// About f.
+fn f(a: int,
+  b: int) -> int
+  requires a > 0
+{
+  let s = "}} {{ {a}"    // aligned
+  if a == 1 &&
+    b == 2 {
+    return s.len()
+  }
+
+  match some(a) {
+    some(x) => return max(
+      x,
+      b
+    )
+    none => return 0
+  }
+}
+fn main() { let _ = f(1, 2) }
+"""
+messy = "\n" + "".join("\t " * (n % 3) + l.strip() + "  \n" + "\n\n" * (l == "") for n, l in enumerate(neat.split("\n")[:-1])) + "\n\n"
+write("neat.sot", neat); write("messy.sot", messy)
+said = run("fmt", "neat.sot", "messy.sot")
+assert said == (0, "messy.sot\n", ""), (said, open("neat.sot").read())
+assert open("messy.sot").read() == neat == open("neat.sot").read(), open("messy.sot").read()
+bad = open("syn.sot").read()
+assert run("fmt", "syn.sot")[0] == 1 and open("syn.sot").read() == bad
+
+# ---- nothing gets out of a secret struct without a `Declassify`
+SECRET = """enum Plan { Free, Paid(int) }
+enum Mood { Good, Bad }
+struct P {
+  name: str, age: int, w: float, vip: bool, phone: str?, plan: Plan, mood: Mood, tags: [str], m: [str: int], done: str!, key: secret str,
+}
+struct Box { p: P }
+fn older(a: P, b: P) -> bool { return a.age < b.age }
+fn change(p: mut P) { p.age = 1 }
+fn give(n: int) -> int { return n }
+fn back(p: secret P) -> P { return %s }
+fn leak(p: secret P, q: P, io: Console, net: Net) -> str? {
+  var ps: secret [P] = [p, q]
+  var pub = q
+  var seen: [str: P] = [:]
+  var s = p
+  %s
+  return none
+}
+fn main() { }
+"""
+LEAKS = """io.print(p.name)
+io.print("{p.name}")
+io.print("{p.age}")
+io.print(str(p.w))
+if p.age > 3 { io.print("x") }
+if p.vip { io.print("x") }
+while p.vip { }
+assert p.vip
+assert p.name == "x"
+let x = p.w > 1.0
+let x = p.w == 1.0
+let x = p.w + 1.0
+let x = 1.0 / p.w
+let x = -p.w
+let x = int(p.w)
+let x = fixed(p.w, 2)
+let x = min(p.w, 1.0)
+let x = abs(p.age)
+let x = max(p.age, 1)
+let x = p.age / 2
+let x = parse_int(p.name)
+let x = p == p
+let x = p == q
+let x = q == p
+let x = p != p
+let x = p.plan == Plan.Free
+let x = p.mood == Mood.Good
+let x = Mood.Good == p.mood
+let x = p.phone == none
+let x = p.phone == p.phone
+let x = p.m == p.m
+let x = p.tags == q.tags
+let x = ps == ps
+let x = ps == [q]
+let x = p.phone ?? "none"
+let x = p.phone?
+let x = p.done ?? "none"
+let x: str? = p.phone
+let x: str? = some(p.name)
+match p.phone { some(_) => io.print("x") none => io.print("y") }
+match p.plan { Free => io.print("x") Paid(_) => io.print("y") }
+match p.mood { Good => io.print("x") Bad => io.print("y") }
+match p.done { ok(_) => io.print("x") err(e) => io.print(e) }
+let x = p.m["a"]
+let x = p.m.len()
+let x = p.m.has("a")
+let x = p.m.keys()
+for k, v in p.m { io.print(k) }
+let x = p.tags.join(",")
+let x = p.tags.contains("x")
+let x = [1, 2][p.age]
+let x = "abc"[0..p.age]
+for i in 0..p.age { }
+let x = [0; p.age]
+let x: P = p
+let x: [P] = ps
+let x: [str] = p.tags
+let x: Box = Box(p: p)
+let x = [q, p]
+let x = if q.vip { q } else { p }
+let x = give(p.age)
+let x = ["a": q, "b": p]
+let x = some(q) ?? p
+pub = p
+pub.age = p.age
+pub.name += p.name
+pub.tags = p.tags
+pub.tags.push(p.name)
+pub.phone = some(p.name)
+seen["a"] = p
+seen[p.name] = q
+change(mut s)
+change(mut ps[0])
+ps.sort()
+ps.sort_by(older)
+panic(p.name)
+return some(p.name)
+return p.phone
+let _ = net.get(p.name)
+let _ = net.send("POST", "https://a.example", [:], p.name)
+let _ = net.send("POST", "https://a.example", ["x": p.name], "")
+let x: int! = err(p.name)""".split("\n")
+def leaks(l):
+    name = "leak%d.sot" % LEAKS.index(l)
+    write(name, SECRET % ("back(p)", l))
+    code, out, err = run("check", name)
+    return None if code == 1 and re.search(r"%s:\d+:\d+: error: .*(secret|`mut` parameter)" % re.escape(name), err) else (l, code, err)
+with ThreadPoolExecutor(4) as ex:
+    bad = [b for b in ex.map(leaks, LEAKS) if b]
+assert not bad, "\n".join(map(str, bad))
+write("leak.sot", SECRET % ("p", ""))
+assert "expected `P`, found `secret P`; a secret needs `Declassify.reveal`" in run("check", "leak.sot")[2]
+write("leak.sot", SECRET % ("back(p)", ""))
+assert run("check", "leak.sot")[0] == 0, run("check", "leak.sot")
+for text, why in [("struct A { a: secret A }", "contain"), ("fn f(n: secret Net) { }", "a capability cannot be secret"), ("fn f(p: secret P) requires p.age > 0 { }", "secret")]:
+    write("leak.sot", SECRET % ("back(p)", "") + text + "\n")
+    code, _, err = run("check", "leak.sot")
+    assert code == 1 and why in err, (text, err)
+
+# The memory of a type that can be inside a secret is wiped, and only then.
+WIPES = "struct T { n: int }\nstruct S { ts: [T], m: [int: int] }\nfn main(io: Console) {\n  let s: %sS = S(ts: [T(n: 1)], m: [1: 2])\n  io.print(\"{s.ts.len()}\")\n}\n"
+for secret in "", "secret ":
+    write("wipes.sot", WIPES % secret)
+    text = run("emit", "wipes.sot")[1]
+    assert ("if (1) wipe(a->d" in text, "if (1 && m->e) wipe(m->e" in text) == (secret != "",) * 2, secret
+
+# ---- `private` holds against every way to name something of another module
+write("bank.sot", """private const LIMIT = 100
+const NAME = "bank"
+private struct Log { n: int }
+private enum Way { In, Out(int) }
+struct Account {
+  owner: str
+  private balance: int, private logs: [Log]
+}
+struct Flag { private: bool }
+
+fn open(owner: str) -> Account ensures result.balance == 0 {
+  return Account(owner: owner, balance: 0, logs: [])
+}
+fn put(a: mut Account, n: int) requires n > 0 && a.balance <= LIMIT - n ensures a.balance == old(a).balance + n {
+  a.balance += n
+  a.logs.push(Log(n: n))
+}
+fn balance(a: Account) -> int { return a.balance }
+fn last(a: Account) -> Log { return a.logs[a.logs.len() - 1] }
+fn way() -> Way { return Way.Out(2) }
+private fn before(a: int, b: int) -> bool { return a < b }
+private fn secret_way() -> Way { return Way.In }
+test "inside" { assert before(1, LIMIT) && open("x").logs.len() == 0 && secret_way() == Way.In }
+""")
+USES = """use "bank.sot" as bank
+%s
+fn main(io: Console) {
+  let private = bank.Flag(private: true)
+  var a = bank.open("ann")
+  bank.put(mut a, 5)
+  a.owner = "bob"
+  let b = a
+  assert a == b && private.private && bank.NAME == "bank" && bank.last(a).n == 5
+  var xs = [2, 1]
+  match bank.way() { In => io.print("in") Out(n) => io.print("{bank.balance(a)} {n} {a.owner} {xs.len()}") }
+  %s
+}
+"""
+write("teller.sot", USES % ("", ""))
+assert run("run", "teller.sot") == (0, "5 2 bob 2\n", ""), run("run", "teller.sot")
+assert run("test", "bank.sot")[0] == 0 and run("check", "bank.sot")[2] == "", run("check", "bank.sot")
+for top, line, why in [
+    ("", "io.print(str(bank.LIMIT))", "`LIMIT` is private to `bank.sot`"),
+    ("", "let x = bank.before(1, 2)", "`before` is private"),
+    ("", "xs.sort_by(bank.before)", "`before` is private"),
+    ("", "let x = bank.Log(n: 1)", "`Log` is private"),
+    ("", "let x = bank.Way.In", "`Way` is private"),
+    ("", "let x = bank.Way.Out(1)", "`Way` is private"),
+    ("", "let x: [bank.Log] = []", "`Log` is private"),
+    ("fn f(w: bank.Way?) { }", "", "`Way` is private"),
+    ("struct S { l: bank.Log }", "", "`Log` is private"),
+    ("", "io.print(str(a.balance))", "the field `balance` of `Account` is private to `bank.sot`"),
+    ("", "a.balance = 9", "the field `balance`"),
+    ("", "a.balance += 9", "the field `balance`"),
+    ("", "a.logs.push(bank.last(a))", "the field `logs`"),
+    ("", "let _ = a.logs.pop()", "the field `logs`"),
+    ("fn grow(n: mut int) { n += 1 }", "grow(mut a.balance)", "the field `balance`"),
+    ("fn f(a: bank.Account) requires a.balance > 0 { }", "", "the field `balance`"),
+    ("", "let s: secret bank.Account = a\n  let x = s.balance", "the field `balance`"),
+    ("", 'let x = bank.Account(owner: "x")', "`Account` has private fields, so only `bank.sot` can make one"),
+    ("", 'let x = bank.Account(owner: "x", balance: 1, logs: [])', "only `bank.sot` can make one"),
+    ('private use "bank.sot" as other', "", "`private` is for"),
+    ('private test "x" { }', "", "`private` is for"),
+    ("private foo", "", "expected `fn`"),
+    ("", "let x = bank.befor(1, 2)", "has no function `befor`\n"),
+    ("", "let x = a.balanc", "has no field `balanc`\n"),
+]:
+    write("teller.sot", USES % (top, line))
+    code, _, err = run("check", "teller.sot")
+    assert code == 1 and why in err, (top, line, err)
+write("bank2.sot", open("bank.sot").read().replace("fn balance", "private fn balance"))
+code, out, _ = run("diff", "bank.sot", "bank2.sot")
+assert "fn balance" in out, out
+
+# ---- generic functions: what is wrong shows where it is written, called or not
+def generic(top, line=""):
+    write("gen.sot", "struct P { x: int }\nstruct K { k: secret str }\n%s\nfn main(io: Console, fs: Files, d: Declassify) {\n  let none_yet: int? = none\n  let k = K(k: \"s\")\n  %s\n}\n" % (top, line))
+    return run("check", "gen.sot")
+ONE = "fn one<T>(xs: [T], x: T) -> T { return x }"
+for top, line, why in [
+    ("fn f<T>(x: T) -> int { return x + 1 }", "", "gen.sot:3:"),
+    ("fn f<T>(x: T, y: T) -> bool { return x < y }", "", "gen.sot:3:"),
+    ("fn f<T>(x: T) -> str { return str(x) }", "", "gen.sot:3:"),
+    ('fn f<T>(x: T) -> str { return "{x}" }', "", "gen.sot:3:"),
+    ("fn f<T>(x: T) -> int { return x.x }", "let _ = f(P(x: 1))", "`T` has no field `x`"),
+    ("fn f<T>(x: T) -> T { return 1 }", "let _ = f(1)", "expected `T`, found `int`"),
+    ("fn f<A, B>(a: A, b: B) -> A { return b }", "let _ = f(1, 2)", "expected `A`, found `B`"),
+    ("fn f<T>(xs: [T]) { var ys = xs\n ys.sort()\n let _ = ys }", "", "`sort` works on"),
+    ("fn f<T>(m: [T: int]) { }", "", "a map key must be"),
+    ("fn f<T>(x: secret T) { }", "", "cannot be secret"),
+    ("fn f<T>(x: secret [T]) { }", "", "cannot be secret"),
+    ("fn f<T>(x: int) -> T? { return none }", "", "no parameter of `f` uses `T`"),
+    ("fn f<>(x: int) { }", "", "name a type between"),
+    ("fn f<P>(x: P) { }", "", "`P` already means"),
+    ("fn f<int>(x: int) { }", "", "`int` already means"),
+    ("fn f<T, T>(x: T) { }", "", "`T` already means"),
+    ("fn f<T>(x: T) { }\nfn g(x: T) { }", "", "gen.sot:4:9: error: unknown type `T`"),
+    ("fn f<T>(x: T) { let y = T(x: 1) }", "", "gen.sot:3:"),
+    (ONE, "let _ = one([1], 2.0)", "expected `int`, found `float`"),
+    (ONE, "let _ = one([], none)", "gen.sot:7:"),
+    (ONE, "let _ = one([1])", "`one` takes 2 argument(s), found 1"),
+    (ONE, "let _ = one([k], k)", "`T` of `one` would be `K`; it can be any type that `==` compares"),
+    (ONE, "let _ = one([k.k], k.k)", "would be `secret str`"),
+    (ONE, "let _ = one([], fs)", "would be `Files`"),
+    (ONE, "let _ = one([nope], nope)", "unknown name `nope`"),
+    ("fn f<T>(x: mut T) { }", "f(mut none_yet)", "gen.sot:7:"),
+    ("fn f<T>(x: T, n: int) { if n > 0 { f([x], n - 1) } }", "f(1, 3)", "more than 100 types"),
+    ("fn f<T>(x: T, n: int) { if n > 0 { f([x], n - 1)\n f(some(x), n - 1) } }", "f(1, 3)", "more than 100 types"),
+    ("fn before<T>(a: T, b: T) -> bool { return a == b }", "var xs = [1]\n  xs.sort_by(before)\n  io.print(str(xs[0]))", "`sort_by` needs"),
+]:
+    code, _, err = generic(top, line)
+    assert code == 1 and why in err and err.count(": error: ") == 1, (top, line, err)
+write("gen.sot", "fn main<T>(io: Console) { }\n"); assert "`main` cannot be generic" in run("check", "gen.sot")[2]
+assert "`f` is never used" in generic("fn f<T>(x: T) { }")[2]
+# Nested calls take the types of their arguments from within; that may not double the work at each level.
+start = time.time()
+code, _, err = generic(ONE, "io.print(str(%s1%s))" % ("one([1], " * 60, ")" * 60))
+assert code == 0 and time.time() - start < 10, err
+# A generic function hides nothing: its calls on capabilities, and what it is given, are in the audit once.
+write("gen_lib.sot", 'fn keep<T>(fs: Files, d: Declassify, xs: [T], s: secret str) -> [T] {\n  fs.write("out", d.reveal(s)) ?? panic("write")\n  return xs[0..xs.len()]\n}\nfn at<T>(xs: [T], i: int) -> T { return xs[i] }\n')
+write("gen.sot", 'use "gen_lib.sot" as lib\nfn main(fs: Files, d: Declassify) {\n  let a = lib.keep(fs.only("in") ?? panic("only"), d, [1], "s")\n  let b = lib.keep(fs.only("in") ?? panic("only"), d, ["x"], "s")\n  let _ = lib.at(b, a.len())\n}\n')
+code, out, err = run("audit", "gen.sot")
+assert out.count("gen_lib.sot:2:") == 2 and "Files" in out and "`in`" in out.replace('"', "`"), out
+code, out, err = run("prove", "gen.sot")
+assert out.count("gen_lib.sot:5:") == 1, out
+code, _, err = run("run", "gen.sot")
+assert code == 101 and err == "trap: gen_lib.sot:5:43: index out of range\n  in `at`, called from gen.sot:5:14\n", err
+
+# ---- function values: none can hide a capability, drop a `requires`, or show a secret
+FNS = """fn inc(n: int) -> int { return n + 1 }
+fn low(n: int) -> int requires n < 9 { return n }
+fn grow(n: mut int) { n += 1 }
+fn same<T>(x: T) -> T { return x }
+fn say(io: Console, s: str) { io.print(s) }
+struct Tools { io: Console }
+fn use_tools(t: Tools) -> int { return 1 }
+fn seal(s: secret str) -> secret str { return s }
+struct Box { f: fn(int) -> int, private hidden: fn(int) -> int }
+struct Keys { seal: fn(secret str) -> secret str }
+fn call(f: fn(int) -> int) -> int { return f(1) }
+"""
+def values(line, top=""):
+    write("fns.sot", FNS + top + '\nfn main(io: Console, d: Declassify) {\n  let s: secret str = "k"\n  let b = Box(f: inc, hidden: inc)\n  %s\n}\n' % line)
+    return run("check", "fns.sot")
+assert values("io.print(str(b.f(1) + call(b.hidden)))")[0] == 0
+for line, why in [
+    ("let f = say", "`say` takes a capability, so it can only be called by name"),
+    ("let f = use_tools", "`use_tools` takes a capability"),
+    ("let f = low", "`low` has a `requires`"),
+    ("let f = grow", "`grow` has a `mut` parameter"),
+    ("let f = same", "`same` is generic"),
+    ("let f = abs", "`abs` is built in"),
+    ("let f: fn(Console) = say", "cannot take or give a capability"),
+    ("let f: fn(mut int) = grow", "cannot have a `mut` parameter"),
+    ("let f: secret fn(int) -> int = inc", "a function cannot be secret"),
+    ("let f: (int)? = none", "parentheses only go around a function"),
+    ("let n = call(seal)", "expected `fn(int) -> int`, found `fn(secret str) -> secret str`"),
+    ("let n: int = pick", "expected `int`, found `fn() -> int`; call it"),
+    ("let f = inc\n  let n = f(1, 2)", "`f` takes 1 argument(s), found 2"),
+    ("let f = inc\n  let n = f(\"x\")", "expected `int`, found `str`"),
+    ("var n = 1\n  let f = inc\n  let m = f(mut n)", "with no name or `mut`"),
+    ("let n = 1\n  let m = n(2)", "`n` is a value of type `int`, not a function"),
+    ("let m = b.g(2)", "`Box` has no method `g`"),
+    ("let f = inc\n  io.print(str(f == inc))", "`==` does not work on"),
+    ("let f = inc\n  io.print(\"{f}\")", "fns.sot:17:"),
+    ("let f = same(inc)", "`T` of `same` would be `fn(int) -> int`"),
+    ("let b2: secret Box = b\n  let n = b2.f(1)", "is secret, so it cannot be called"),
+    ("let f = seal\n  io.print(f(s))", "fns.sot:17:"),
+    # A type that says less of what is secret would be a way around `Declassify`.
+    ("let f: fn(secret str) -> str = seal", "expected `fn(secret str) -> str`"),
+    ("let f: fn(str) -> str = seal", "expected `fn(str) -> str`"),
+]:
+    code, _, err = values(line, "fn pick() -> int { return 1 }")
+    assert code == 1 and why in err and err.count(": error: ") == 1, (line, err)
+for top, why in [
+    ("struct Leak { f: fn(secret str) -> str }\nfn g(k: Keys) -> Leak { return Leak(f: k.seal) }", "expected `fn(secret str) -> str`"),
+    ("struct Show { f: (fn(secret str) -> str)? }\nfn g(k: Keys, d: Declassify) -> (fn(secret str) -> str)? {\n  let x: secret Show = Show(f: some(k.seal))\n  return d.reveal(x).f\n}", "expected `fn(secret str) -> str`"),
+    ("fn g(n: int, f: fn(int) -> int) requires f(n) > 0 { }", "a contract cannot call a function value"),
+    ("fn g(xs: [int], f: fn(int, int) -> int) -> [int] {\n  var ys = xs\n  ys.sort_by(f)\n  return ys\n}", "`sort_by` needs a function like"),
+]:
+    code, _, err = values("", top)
+    assert code == 1 and why in err, (top, err)
+# The three types differ only in what is secret, and the C compiler has to keep up.
+write("fns.sot", FNS + """fn plain(s: str) -> str { return s + "!" }
+fn main(io: Console, d: Declassify) {
+  let a = [seal]
+  let b = [plain]
+  let c: [str: fn(secret str) -> secret str] = ["x": seal]
+  io.print(b[0]("a") + d.reveal(a[0]("b")) + d.reveal((c["x"] ?? seal)("c")))
+  let f = inc
+  io.print(str(f(0x7fffffffffffffff)))
+}
+""")
+code, out, err = run("run", "fns.sot")
+assert out == "a!bc\n" and err == "trap: fns.sot:1:34: integer overflow\n  in `f`, called from fns.sot:19:16\n", (out, err)
+# A function that is only used as a value is used; and the audit still shows what capabilities do.
+write("fns.sot", "fn inc(n: int) -> int { return n + 1 }\nfn idle(n: int) -> int { return n }\nfn call(f: fn(int) -> int) -> int { return f(1) }\nfn main(io: Console) { io.print(str(call(inc))) }\n")
+err = run("check", "fns.sot")[2]
+assert "`idle` is never used" in err and "inc" not in err, err
+
+# ---- a pipe cannot be read in pieces, and what goes through lines only reads
+os.mkfifo("pipe")
+write("lines.sot", 'use "std/lines" as lines\nfn main(io: Console, fs: Files) -> void! {\n  var f = lines.open("pipe")\n  let line = lines.next(fs, mut f)?\n  io.print(line ?? "none")\n  return ok()\n}\n')
+assert run("build", "-o", "lines", "lines.sot")[0] == 0
+reader = subprocess.Popen(["./lines"], stderr=subprocess.PIPE, text=True)
+with open("pipe", "w"):
+    pass
+assert "only an ordinary file" in reader.communicate(timeout=20)[1]
+used = run("audit", "lines.sot")[1]
+assert "Files.read_at" in used and "write" not in used, used
+
+# ---- a trap tells how the program got there
+write("path_u.sot", """fn pick(xs: [int], i: int) -> int { return xs[i] }
+fn deep(n: int) -> int {
+  if n == 0 { return pick([1], n + 5) }
+  return deep(n - 1) + 1
+}
+fn before(a: int, b: int) -> bool { return pick([1], a) < b }
+fn small(n: int) requires n < 3 { }
+""")
+write("path.sot", """use "path_u.sot" as u
+fn work(n: int, env: Env) {
+  if n == 1 { let _ = u.deep(1) }
+  if n == 2 { let _ = u.deep(50) }
+  if n == 3 {
+    var xs = [3, 4]
+    xs.sort_by(u.before)
+    assert xs.len() == 2
+  }
+  if n == 4 { let _ = env.get("MY_" + "TOKEN") }
+  if n == 5 { u.small(n) }
+  if n == 6 { panic("why") }
+  if n == 7 { assert n == 8 }
+}
+fn main(env: Env) {
+  work(parse_int(env.args()[0]) ?? 0, env)
+}
+""")
+code, _, err = run("build", "-o", "path", "path.sot")
+assert code == 0, err
+END = "  in `work`, called from path.sot:16:3\n"
+def path(n): return subprocess.run(["./path", str(n)], capture_output=True, text=True).stderr
+says = path(1)
+assert says == "trap: path_u.sot:1:46: index out of range\n  in `pick`, called from path_u.sot:3:22\n  in `deep`, called from path_u.sot:4:10\n  in `deep`, called from path.sot:3:24\n" + END, says
+says = path(2).splitlines()
+assert len(says) == 17 and says[11] == "  ... 38 more calls" and says[-1] + "\n" == END, says
+says = path(3)
+assert "in `pick`, called from path_u.sot:6:44\n  in `before`, called from path.sot:7:" in says and says.endswith(END), says
+says = path(4)
+assert says.startswith("trap: Env.get: `MY_TOKEN`") and "  in `Env.get`, called from path.sot:10:" in says and says.endswith(END), says
+assert path(5).startswith("trap: path.sot:11:") and "`requires` of `small`" in path(5) and path(5).endswith("\n" + END), path(5)
+assert path(6) == "trap: path.sot:12:15: why\n" + END, path(6)
+assert path(7).endswith("\n" + END), path(7)
+
+# ---- kinds of errors that need the outside world
+os.mkdir("shut"); write("shut/f", "x"); os.chmod("shut/f", 0)
+write("shut.sot", 'fn main(io: Console, fs: Files) {\n  match fs.read("shut/f") {\n    ok(_) => io.print("read")\n    err(_, kind) => io.print("{kind == ErrorKind.Denied}")\n  }\n}\n')
+if os.getuid(): assert run("run", "shut.sot")[1] == "true\n"
 
 # ---- which variables `env.get` refuses: the compiler and the running program must agree
 hidden = """API_KEY api_key APIKEY API_KEY_PROD API_KEY2 KEY_1 GITHUB_PAT GITHUB_PAT_OLD GH_TOKEN TOKEN.old AWS_SESSION_TOKEN
@@ -68,6 +542,7 @@ test "deep link" (io: Console) { io.error("said") }
 code, out, _ = run("test", "outer.sot")
 assert code == 1 and out == '''FAIL no reply
      trap: Net: GET "https://a.example/": this test has no reply left for this; give one first with `net.reply(...)`
+       in `get`, called from outer.sot:3:41
 ok   last
 ok   deep link
 ok   in/mod.sot: inner

@@ -1,0 +1,6 @@
+// A module's own `ErrorKind` is not the built-in one, as with `Response`.
+enum ErrorKind { Mine }
+fn main(io: Console) {
+  let k = ErrorKind.Mine
+  match k { Mine => io.print("mine") }
+}

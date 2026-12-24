@@ -184,7 +184,7 @@ pub fn merge(base: &str, ours: &str, theirs: &str, out: Option<String>) {
         });
         problems.extend(conflicts.into_iter().map(|c| format!("conflict in {}", c)));
         if problems.is_empty() {
-            if let Err(e) = syntax::parse(&text, 0) {
+            for e in syntax::parse(&text, 0).err().into_iter().flatten() {
                 problems.push(format!("the result does not parse: {}:{}: {}", e.pos.line, e.pos.col, e.msg));
             }
         }

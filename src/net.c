@@ -15,6 +15,7 @@ enum {
 #define NET_MAX_BODY (INT64_C(100) << 20)
 #define NET_MAX_REDIRECTS 10
 #define NET_MAX_MS 300000
+#define NET_AT_ONCE 10
 
 typedef struct Lines { char *data; struct Lines *next; } Lines;  // struct curl_slist
 static struct {
@@ -32,6 +33,12 @@ static struct {
   int (*url_set)(void *, int, const char *, unsigned);
   int (*url_get)(void *, int, char **, unsigned);
   void (*free)(void *);
+  void *(*multi_init)(void);
+  int (*multi_add)(void *, void *);
+  int (*multi_remove)(void *, void *);
+  int (*multi_perform)(void *, int *);
+  int (*multi_wait)(void *, void *, unsigned, int, int *);
+  struct Done { int what; void *easy; union { void *any; int code; } data; } *(*multi_read)(void *, int *);
 } curl;
 static void *curl_handle;  // one for the whole program, so that connections are used again
 
@@ -41,7 +48,9 @@ static void net_start(void) {
   static const char *names[] = {
     "curl_global_init", "curl_easy_init", "curl_easy_reset", "curl_easy_setopt", "curl_easy_getinfo",
     "curl_easy_perform", "curl_easy_strerror", "curl_slist_append", "curl_slist_free_all", "curl_url",
-    "curl_url_cleanup", "curl_url_set", "curl_url_get", "curl_free"
+    "curl_url_cleanup", "curl_url_set", "curl_url_get", "curl_free",
+    "curl_multi_init", "curl_multi_add_handle", "curl_multi_remove_handle", "curl_multi_perform", "curl_multi_wait",
+    "curl_multi_info_read"
   };
   void *lib = 0;
   for (int i = 0; i < 3 && !lib; i++) lib = dlopen(files[i], RTLD_NOW);
@@ -146,8 +155,9 @@ static Str *net_host(Str *name, const char **why) {
 }
 static Str *net_only(Net *n, Str *name, Net **out) {
   const char *why = 0;
+  err_kind = curl_handle ? K_INVALID : K_OTHER;
   Str *origin = net_host(name, &why);
-  if (origin && n->hosts) why = net_refuses(n, origin);
+  if (origin && n->hosts && (why = net_refuses(n, origin))) err_kind = K_DENIED;
   if (why) {
     if (origin) rel_s(origin);
     return fs_error("only", name, why);
@@ -192,8 +202,9 @@ static const char *net_bad_header(Str *name, Str *value) {
 }
 static Str *net_with_header(Net *n, Str *name, Str *value, Net **out) {
   const char *why = net_bad_header(name, value);
+  err_kind = K_INVALID;
   if (!why && (!n->hosts || n->hosts->len != 1)) why = "first limit the Net to one host with `only`";
-  if (!why && strncmp(n->hosts->d[0]->d, "https:", 6) && !net_local(n->hosts->d[0])) why = "this needs `https`";
+  if (!why && strncmp(n->hosts->d[0]->d, "https:", 6) && !net_local(n->hosts->d[0])) why = because(K_DENIED, "this needs `https`");
   if (!why && as_find(n->names, name)) why = "this Net already has that header";
   if (why) return fs_error("with_header", name, why);
   struct As *names = As_new(n->names->len + 1), *values = As_new(n->names->len + 1);
@@ -208,7 +219,7 @@ static Str *net_with_header(Net *n, Str *name, Str *value, Net **out) {
   return 0;
 }
 
-// What a test gave as replies, each as `net_raw` returns them or only an error, and the requests that took them:
+// What a test gave as replies, each as `net_raw` returns them or as an error, its kind and an empty text, and the requests that took them:
 // method, url, body, count, name, value, ...
 static struct As **net_replies, *net_seen;
 static i64 net_given, net_taken;
@@ -270,7 +281,7 @@ static Lines *net_line(Lines *lines, Str *name, Str *value) {
 
 /// Stands for the network in a test. Returns why the request failed, or null.
 static const char *net_pretend(Net *n, Str *method, Str *url, struct As *headers, Str *body, Reply *r, long *status) {
-  if (net_taken == net_given) trap_str("Net", fs_error(method->d, url, "this test has no reply left for this; give one first with `net.reply(...)`"));
+  if (net_taken == net_given) trap_str(here, "Net", fs_error(method->d, url, "this test has no reply left for this; give one first with `net.reply(...)`"));
   struct As *all = net_seen ? net_seen : As_new(8), *reply = net_replies[net_taken++];
   all = As_push(As_push(all, ret_s(method)), ret_s(url));
   all = As_push(As_push(all, ret_s(body)), str_int(headers->len + 2 * n->names->len));
@@ -280,7 +291,7 @@ static const char *net_pretend(Net *n, Str *method, Str *url, struct As *headers
     all = As_push(As_push(all, str_lower(n->names->d[i])), str_new(n->values->d[i]->d, n->values->d[i]->len));
   }
   net_seen = all;
-  if (reply->len == 1) return reply->d[0]->d;
+  if (reply->len % 2) return because(atol(reply->d[1]->d), reply->d[0]->d);
   if (reply->d[1]->len > NET_MAX_BODY) return "the response is over 100 MB";
   *status = atol(reply->d[0]->d);
   rel_s(r->body);
@@ -290,93 +301,221 @@ static const char *net_pretend(Net *n, Str *method, Str *url, struct As *headers
   return 0;
 }
 
-/// One request, or several when it follows redirects. `headers` is name, value, name, value. The result is status, body, name, value, ...
-static Str *net_raw(Net *n, Str *method, Str *url, struct As *headers, Str *body, bool follow, struct As **out) {
-  static const char *methods[] = { "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS" };
-  const char *why = curl_handle ? "the method must be GET, HEAD, POST, PUT, PATCH, DELETE or OPTIONS" : NO_CURL;
-  for (int i = 0; i < 7; i++) if (curl_handle && !strcmp(method->d, methods[i])) why = 0;
-  bool head = !strcmp(method->d, "HEAD"), get = head || !strcmp(method->d, "GET");
-  if (!why && get && body->len) why = "a GET or HEAD request has no body";
-  bool typed = 0;
-  for (i64 i = 0; i + 1 < headers->len && !why; i += 2) {
-    why = net_bad_header(headers->d[i], headers->d[i + 1]);
-    if (!why && as_find(n->names, headers->d[i])) why = "this Net sets one of these headers itself";
-    typed |= same_word(headers->d[i], "content-type");
-  }
-  if (why) return fs_error(method->d, url, why);
+/// One request, and those that follow when it is redirected.
+typedef struct Call {
+  Net *n;
+  Str *method, *url;
+  struct As *headers;  // name, value, name, value
+  Str *body;
+  bool follow, typed;
+  void *easy, *u;
+  Str *origin;
+  Reply r;
+  Lines *lines;
+  const char *why;
+  i64 kind;  // `err_kind`, kept here while other calls run
+  i64 end;  // for all redirects together
+  long status;
+  int hops;
+  char message[256];
+} Call;
 
-  char message[256] = "", *next = 0, *full = 0;
-  long status = 0;
-  void *u = curl.url();
-  Str *origin = 0;
-  Reply r = { str_alloc(0), As_new(16) };
-  if (net_parse(u, url->d, url->len, &why)) origin = net_origin(u, &why);
-  i64 end = clock_ticks() / 1000000 + n->ms;  // for all redirects together
-  for (int hops = 0; !why; hops++) {
-    if ((why = net_refuses(n, origin))) break;
-    i64 left = end - clock_ticks() / 1000000;
-    if (left <= 0) { why = "it took too long"; break; }
-    if (testing) {
-      Str *here = hops && !curl.url_get(u, U_URL, &full, 0) ? str_new(full, strlen(full)) : ret_s(url);
-      curl.free(full);
-      full = 0;
-      why = net_pretend(n, method, here, headers, body, &r, &status);
-      rel_s(here);
-      Str *to = 0;
-      for (i64 i = 0; i < r.headers->len; i += 2) if (same_word(r.headers->d[i], "location")) to = r.headers->d[i + 1];
-      next = to && to->len ? to->d : 0;
-      goto answered;
-    }
-    Lines *lines = 0;
-    for (i64 i = 0; i + 1 < headers->len; i += 2) lines = net_line(lines, headers->d[i], headers->d[i + 1]);
-    for (i64 i = 0; i < n->names->len; i++) lines = net_line(lines, n->names->d[i], n->values->d[i]);
-    lines = curl.slist_append(lines, "Expect:");
-    if (!typed) lines = curl.slist_append(lines, "Content-Type:");
-    curl.easy_reset(curl_handle);
-    #define SET(k, v) if (curl.easy_setopt(curl_handle, k, v)) why = NO_CURL;
-    SET(C_CURLU, u) SET(C_HTTPHEADER, lines) SET(C_ERRORBUFFER, message)
-    SET(C_WRITEFUNCTION, net_on_body) SET(C_WRITEDATA, &r) SET(C_HEADERFUNCTION, net_on_header) SET(C_HEADERDATA, &r)
-    SET(C_PROTOCOLS, 3L) SET(C_SSLVERSION, 6L) SET(C_NOSIGNAL, 1L) SET(C_SUPPRESS_CONNECT_HEADERS, 1L)
-    SET(C_CONNECTTIMEOUT_MS, 20000L) SET(C_TIMEOUT_MS, (long)left) SET(C_USERAGENT, "sotto") SET(C_ACCEPT_ENCODING, "")
-    if (net_local(origin)) { SET(C_NOPROXY, "*") }
-    if (head) { SET(C_NOBODY, 1L) }
-    if (!get) { SET(C_POSTFIELDSIZE_LARGE, (int64_t)body->len) SET(C_POSTFIELDS, body->d) SET(C_CUSTOMREQUEST, method->d) }
-    int code = 0;
-    if (!why) {
-      void (*pipe)(int) = signal(SIGPIPE, SIG_IGN);
-      code = curl.easy_perform(curl_handle);
-      signal(SIGPIPE, pipe);
-    }
-    for (Lines *l = lines; l; l = l->next) wipe(l->data, strlen(l->data));
-    curl.slist_free_all(lines);
-    curl.easy_getinfo(curl_handle, I_RESPONSE_CODE, &status);
-    if (r.too_large) why = "the response is over 100 MB";
-    else if (code) why = message[0] ? message : curl.easy_strerror(code);
-    curl.easy_getinfo(curl_handle, I_REDIRECT_URL, &next);
-  answered:
-    if (why || !follow || !(status == 301 || status == 302 || status == 303 || status == 307 || status == 308)) break;
-    if (!next) break;
-    if (hops == NET_MAX_REDIRECTS) { why = "too many redirects"; break; }
-    if (!net_parse(u, next, strlen(next), &why)) break;
-    Str *to = net_origin(u, &why);
-    if (!to) break;
-    if (!strncmp(origin->d, "https:", 6) && strncmp(to->d, "https:", 6)) why = "it redirects from `https` to plain `http`";
-    else if (net_refuses(n, to)) why = "it redirects to a host that this Net does not allow";
-    rel_s(origin);
-    origin = to;
-    rel_s(r.body);
-    r.body = str_alloc(0);
-    r.header_bytes = 0;
+static bool call_is(Call *c, const char *method) { return !strcmp(c->method->d, method); }
+
+/// Checks everything that can be known before connecting.
+static void call_begin(Call *c) {
+  static const char *methods[] = { "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS" };
+  c->r = (Reply){ str_alloc(0), As_new(16) };
+  err_kind = curl_handle ? K_INVALID : K_OTHER;
+  c->why = curl_handle ? "the method must be GET, HEAD, POST, PUT, PATCH, DELETE or OPTIONS" : NO_CURL;
+  for (int i = 0; i < 7; i++) if (curl_handle && call_is(c, methods[i])) c->why = 0;
+  if (!c->why && (call_is(c, "HEAD") || call_is(c, "GET")) && c->body->len) c->why = "a GET or HEAD request has no body";
+  struct As *headers = c->headers;
+  for (i64 i = 0; i + 1 < headers->len && !c->why; i += 2) {
+    c->why = net_bad_header(headers->d[i], headers->d[i + 1]);
+    if (!c->why && as_find(c->n->names, headers->d[i])) c->why = "this Net sets one of these headers itself";
+    c->typed |= same_word(headers->d[i], "content-type");
   }
-  Str *err = why ? fs_error(method->d, url, why) : 0;
+  if (c->why) return;
+  c->u = curl.url();
+  if (net_parse(c->u, c->url->d, c->url->len, &c->why)) c->origin = net_origin(c->u, &c->why);
+  c->end = clock_ticks() / 1000000 + c->n->ms;
+}
+static void call_free_lines(Call *c) {
+  for (Lines *l = c->lines; l; l = l->next) wipe(l->data, strlen(l->data));
+  curl.slist_free_all(c->lines);
+  c->lines = 0;
+}
+/// Prepares the next transfer. False when there is none, and then `why` says what is wrong.
+static bool call_start(Call *c) {
+  if (c->why) return 0;
+  Net *n = c->n;
+  if ((c->why = net_refuses(n, c->origin))) { err_kind = K_DENIED; return 0; }
+  i64 left = c->end - clock_ticks() / 1000000;
+  if (left <= 0) { c->why = because(K_TIMEOUT, "it took too long"); return 0; }
+  if (testing) return 1;
+  err_kind = K_OTHER;
+  bool head = call_is(c, "HEAD"), get = head || call_is(c, "GET");
+  Lines *lines = 0;
+  for (i64 i = 0; i + 1 < c->headers->len; i += 2) lines = net_line(lines, c->headers->d[i], c->headers->d[i + 1]);
+  for (i64 i = 0; i < n->names->len; i++) lines = net_line(lines, n->names->d[i], n->values->d[i]);
+  lines = curl.slist_append(lines, "Expect:");
+  if (!c->typed) lines = curl.slist_append(lines, "Content-Type:");
+  c->lines = lines;
+  curl.easy_reset(c->easy);
+  #define SET(k, v) if (curl.easy_setopt(c->easy, k, v)) c->why = NO_CURL;
+  SET(C_CURLU, c->u) SET(C_HTTPHEADER, lines) SET(C_ERRORBUFFER, c->message)
+  SET(C_WRITEFUNCTION, net_on_body) SET(C_WRITEDATA, &c->r) SET(C_HEADERFUNCTION, net_on_header) SET(C_HEADERDATA, &c->r)
+  SET(C_PROTOCOLS, 3L) SET(C_SSLVERSION, 6L) SET(C_NOSIGNAL, 1L) SET(C_SUPPRESS_CONNECT_HEADERS, 1L)
+  SET(C_CONNECTTIMEOUT_MS, 20000L) SET(C_TIMEOUT_MS, (long)left) SET(C_USERAGENT, "sotto") SET(C_ACCEPT_ENCODING, "")
+  if (net_local(c->origin)) { SET(C_NOPROXY, "*") }
+  if (head) { SET(C_NOBODY, 1L) }
+  if (!get) { SET(C_POSTFIELDSIZE_LARGE, (int64_t)c->body->len) SET(C_POSTFIELDS, c->body->d) SET(C_CUSTOMREQUEST, c->method->d) }
+  if (c->why) call_free_lines(c);
+  return !c->why;
+}
+/// Goes to `next` if the answer was a redirect that it follows. Otherwise the call is over.
+static bool call_redirect(Call *c, const char *next) {
+  long s = c->status;
+  if (c->why || !c->follow || !next || !(s == 301 || s == 302 || s == 303 || s == 307 || s == 308)) return 0;
+  err_kind = K_OTHER;
+  if (c->hops++ == NET_MAX_REDIRECTS) { c->why = "too many redirects"; return 0; }
+  if (!net_parse(c->u, next, strlen(next), &c->why)) return 0;
+  Str *to = net_origin(c->u, &c->why);
+  if (!to) return 0;
+  if (!strncmp(c->origin->d, "https:", 6) && strncmp(to->d, "https:", 6)) c->why = because(K_DENIED, "it redirects from `https` to plain `http`");
+  else if (net_refuses(c->n, to)) c->why = because(K_DENIED, "it redirects to a host that this Net does not allow");
+  rel_s(c->origin);
+  c->origin = to;
+  rel_s(c->r.body);
+  c->r.body = str_alloc(0);
+  c->r.header_bytes = 0;
+  return !c->why;
+}
+/// Looks at how a transfer ended. True when it goes on with a redirect.
+static bool call_finish(Call *c, int code) {
+  char *next = 0;
+  call_free_lines(c);
+  curl.easy_getinfo(c->easy, I_RESPONSE_CODE, &c->status);
+  if (c->r.too_large) c->why = "the response is over 100 MB";
+  else if (code) {
+    // Curl's numbers: 28 is a time limit; the rest are no address, no connection, or one that broke.
+    bool lost = code == 5 || code == 6 || code == 7 || code == 35 || code == 52 || code == 55 || code == 56;
+    c->why = because(code == 28 ? K_TIMEOUT : lost ? K_UNREACHABLE : K_OTHER, c->message[0] ? c->message : curl.easy_strerror(code));
+  }
+  curl.easy_getinfo(c->easy, I_REDIRECT_URL, &next);
+  return call_redirect(c, next);
+}
+static bool call_pretend(Call *c) {
+  char *full = 0, *next = 0;
+  Str *here = c->hops && !curl.url_get(c->u, U_URL, &full, 0) ? str_new(full, strlen(full)) : ret_s(c->url);
+  curl.free(full);
+  c->why = net_pretend(c->n, c->method, here, c->headers, c->body, &c->r, &c->status);
+  rel_s(here);
+  Str *to = 0;
+  for (i64 i = 0; i < c->r.headers->len; i += 2) if (same_word(c->r.headers->d[i], "location")) to = c->r.headers->d[i + 1];
+  return call_redirect(c, to && to->len ? to->d : 0);
+}
+/// Gives status, body, name, value, ... or an error.
+static Str *call_end(Call *c, struct As **out) {
+  Str *err = c->why ? fs_error(c->method->d, c->url, c->why) : 0;
   if (!err) {
-    struct As *a = As_push(As_push(As_new(r.headers->len + 2), str_int(status)), ret_s(r.body));
-    for (i64 i = 0; i < r.headers->len; i++) a = As_push(a, ret_s(r.headers->d[i]));
+    struct As *a = As_push(As_push(As_new(c->r.headers->len + 2), str_int(c->status)), ret_s(c->r.body));
+    for (i64 i = 0; i < c->r.headers->len; i++) a = As_push(a, ret_s(c->r.headers->d[i]));
     *out = a;
   }
-  rel_s(r.body);
-  rel_As(r.headers);
-  if (origin) rel_s(origin);
-  curl.url_cleanup(u);
+  rel_s(c->r.body);
+  rel_As(c->r.headers);
+  if (c->origin) rel_s(c->origin);
+  if (c->u) curl.url_cleanup(c->u);
   return err;
+}
+
+static Str *net_raw(Net *n, Str *method, Str *url, struct As *headers, Str *body, bool follow, struct As **out) {
+  Call c = { n, method, url, headers, body, follow, .easy = curl_handle };
+  call_begin(&c);
+  for (bool more = 1; more && call_start(&c);) {
+    if (testing) { more = call_pretend(&c); continue; }
+    void (*pipe)(int) = signal(SIGPIPE, SIG_IGN);
+    int code = curl.easy_perform(curl_handle);
+    signal(SIGPIPE, pipe);
+    more = call_finish(&c, code);
+  }
+  return call_end(&c, out);
+}
+
+static void *curl_multi;
+/// Hands the next transfer of a call to `curl_multi`. False when the call is over.
+static bool call_launch(Call *c) {
+  while (call_start(c)) {
+    if (!curl.multi_add(curl_multi, c->easy)) return 1;
+    call_finish(c, 2);
+  }
+  return 0;
+}
+/// Many requests, `NET_AT_ONCE` at a time. Each is method, url, body, count, name, value, ... in `raw`, as in `net_sent`.
+/// The result has for each, in the same order, a count and then so many texts: what `net_raw` gives, or an error, its kind and an empty text.
+static struct As *net_all(Net *n, struct As *raw, bool follow) {
+  i64 count = 0;
+  for (i64 i = 0; i < raw->len; i += 4 + atol(raw->d[i + 3]->d)) count++;
+  Call *calls = obj_alloc(size_of(1, count, sizeof *calls)), *at[NET_AT_ONCE] = { 0 };
+  Call *next = calls, *last = calls + count;
+  for (i64 i = 0; next < last; next++) {
+    i64 end = i + 4 + atol(raw->d[i + 3]->d);
+    *next = (Call){ n, raw->d[i], raw->d[i + 1], As_slice(raw, i + 4, end), raw->d[i + 2], follow };
+    i = end;
+  }
+  next = calls;
+  static void *easy[NET_AT_ONCE];
+  if (curl_handle && !testing && !curl_multi && !(curl_multi = curl.multi_init())) trap("memory", "out of memory");
+  void (*pipe)(int) = signal(SIGPIPE, SIG_IGN);
+  for (;;) {
+    int active = 0;
+    for (int i = 0; i < NET_AT_ONCE; i++) {
+      for (; !at[i] && next < last; next++) {
+        if (curl_handle && !testing && !easy[i] && !(easy[i] = curl.easy_init())) trap("memory", "out of memory");
+        next->easy = easy[i];
+        call_begin(next);
+        // In a test each one ends before the next begins, so that replies are taken in order.
+        if (testing) while (call_start(next) && call_pretend(next)) {}
+        else if (call_launch(next)) at[i] = next;
+        next->kind = err_kind;
+      }
+      active += at[i] != 0;
+    }
+    if (!active) break;
+    int left = 0;
+    if (curl.multi_perform(curl_multi, &left)) trap("Net", "libcurl failed");
+    bool done = 0;
+    for (struct Done *m; (m = curl.multi_read(curl_multi, &left));) {
+      void *ended = m->easy;
+      int code = m->data.code;
+      curl.multi_remove(curl_multi, ended);  // `m` is gone after this
+      done = 1;
+      for (int i = 0; i < NET_AT_ONCE; i++) {
+        if (!at[i] || at[i]->easy != ended) continue;
+        Call *c = at[i];
+        err_kind = c->kind;
+        if (!call_finish(c, code) || !call_launch(c)) at[i] = 0;
+        c->kind = err_kind;
+      }
+    }
+    if (done) continue;
+    int ready = 0;
+    curl.multi_wait(curl_multi, 0, 0, 1000, &ready);
+    if (!ready) usleep(2000);  // without a connection yet, it does not wait
+  }
+  signal(SIGPIPE, pipe);
+  struct As *all = As_new(count * 8);
+  for (Call *c = calls; c < last; c++) {
+    struct As *one = 0;
+    Str *err = call_end(c, &one);
+    all = As_push(all, str_int(err ? 3 : one->len));
+    if (err) all = As_push(As_push(As_push(all, err), str_int(c->kind)), str_alloc(0));
+    for (i64 i = 0; one && i < one->len; i++) all = As_push(all, ret_s(one->d[i]));
+    if (one) rel_As(one);
+    rel_As(c->headers);
+  }
+  free(calls);
+  return all;
 }

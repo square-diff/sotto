@@ -1,0 +1,6 @@
+// error: goes over `xs` as it was at the start
+fn main() {
+  var xs = [1]
+  for x in xs { xs.insert(0, x) }
+  assert xs.len() == 2
+}

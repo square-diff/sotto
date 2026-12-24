@@ -1,0 +1,108 @@
+// Base64, in the usual alphabet and in the one for URLs.
+
+// Bytes to `A-Z a-z 0-9 + /`, filled up with `=`.
+fn encode(s: str) -> str { return public(letters(s, '+', '/', true)) }
+
+// The same with `-` and `_`, and without `=`, as in URLs and tokens.
+fn encode_url(s: str) -> str { return public(letters(s, '-', '_', false)) }
+
+// For a password or a key, as in `"Basic {base64.encode_secret("{user}:{password}")}"`.
+fn encode_secret(s: secret str) -> secret str { return letters(s, '+', '/', true) }
+
+fn decode(s: str) -> str! {
+  if s.len() % 4 != 0 { return err("base64 has to come in groups of 4, with `=` at the end", ErrorKind.Invalid) }
+  return bytes(s, '+', '/')
+}
+
+// Works with and without `=` at the end.
+fn decode_url(s: str) -> str! {
+  if s.len() % 4 != 0 && s.ends_with("=") { return err("base64 ends in the wrong number of `=`", ErrorKind.Invalid) }
+  return bytes(s, '-', '_')
+}
+
+// No branch and no address depends on a byte of `s`.
+private fn letters(s: secret str, c62: int, c63: int, fill: bool) -> secret str {
+  var out: secret str = ""
+  var i = 0
+  while i < s.len() {
+    let left = s.len() - i
+    var group = s[i] << 16
+    if left > 1 { group = group | (s[i + 1] << 8) }
+    if left > 2 { group = group | s[i + 2] }
+    out += letter(group >> 18, c62, c63) + letter((group >> 12) & 63, c62, c63)
+    if left > 1 { out += letter((group >> 6) & 63, c62, c63) }
+    if left > 2 { out += letter(group & 63, c62, c63) }
+    if fill && left == 1 { out += "==" }
+    if fill && left == 2 { out += "=" }
+    i += 3
+  }
+  return out
+}
+
+private fn letter(n: secret int, c62: int, c63: int) -> secret str {
+  let last = select(n == 62, c62, c63)
+  return byte(select(n < 26, n + 'A', select(n < 52, n - 26 + 'a', select(n < 62, n - 52 + '0', last))))
+}
+
+private fn bytes(s: str, c62: int, c63: int) -> str! {
+  var end = s.len()
+  if s.ends_with("==") { end -= 2 } else if s.ends_with("=") { end -= 1 }
+  if end % 4 == 1 { return err("base64 ends too early", ErrorKind.Invalid) }
+  var out = ""
+  var bits = 0
+  var count = 0
+  for i in 0..end {
+    let c = s[i]
+    var n = 0
+    if c >= 'A' && c <= 'Z' {
+      n = c - 'A'
+    } else if c >= 'a' && c <= 'z' {
+      n = c - 'a' + 26
+    } else if c >= '0' && c <= '9' {
+      n = c - '0' + 52
+    } else if c == c62 {
+      n = 62
+    } else if c == c63 {
+      n = 63
+    } else {
+      return err("bad base64 at byte {i}", ErrorKind.Invalid)
+    }
+    bits = ((bits & 63) << 6) | n
+    count += 6
+    if count >= 8 {
+      count -= 8
+      out += byte((bits >> count) & 255)
+    }
+  }
+  // Two texts never mean the same bytes.
+  if bits & ((1 << count) - 1) != 0 { return err("base64 ends in bits that mean nothing", ErrorKind.Invalid) }
+  return ok(out)
+}
+
+test "both ways" {
+  for pair in [["", ""], ["f", "Zg=="], ["fo", "Zm8="], ["foo", "Zm9v"], ["foob", "Zm9vYg=="], ["\xfb\xff\x00", "+/8A"]] {
+    assert encode(pair[0]) == pair[1]
+    assert (decode(pair[1]) ?? "?") == pair[0]
+    let url = encode_url(pair[0])
+    assert !url.contains("=") && !url.contains("+") && !url.contains("/")
+    assert (decode_url(url) ?? "?") == pair[0]
+  }
+  assert encode_url("\xfb\xff\x00") == "-_8A" && (decode_url("Zg==") ?? "?") == "f"
+}
+
+test "secret" (d: Declassify) {
+  let password: secret str = "sesame"
+  assert d.reveal(encode_secret("Aladdin:open {password}")) == "QWxhZGRpbjpvcGVuIHNlc2FtZQ=="
+}
+
+test "what is not base64" {
+  for s in ["Z", "Zg", "Zg=", "Zg===", "====", "Z===", "Zh==", "Zm9=", "Zm 9", "Zm9v\n", "-_8A", "Zg==Zg==", "=Zg="] {
+    match decode(s) {
+      ok(_) => panic(s)
+      err(_, kind) => assert kind == ErrorKind.Invalid
+    }
+  }
+  for s in ["Z", "Zg=", "+/8A", "Zh", "Zg=="[1..]] {
+    match decode_url(s) { ok(_) => panic(s) err(_) => { } }
+  }
+}

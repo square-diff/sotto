@@ -1,0 +1,35 @@
+fn index_of<T>(xs: [T], x: T) -> int?
+  ensures (result ?? 0) >= 0 && (xs.len() == 0 || (result ?? 0) < xs.len())
+{
+  for i in 0..xs.len() { if xs[i] == x { return some(i) } }
+  return none
+}
+
+fn last<T>(xs: [T]) -> T? {
+  if xs.len() == 0 { return none }
+  return some(xs[xs.len() - 1])
+}
+
+fn unique<T>(xs: [T]) -> [T] {
+  var out: [T] = []
+  for x in xs { if !has(out, x) { out.push(x) } }
+  return out
+}
+
+private fn has<T>(xs: [T], x: T) -> bool { return index_of(xs, x) != none }
+
+fn chunks<Item>(xs: [Item], size: int) -> [[Item]] requires size > 0 {
+  var out: [[Item]] = []
+  var part: [Item] = []
+  for x in xs {
+    part.push(x)
+    if part.len() == size {
+      out.push(part)
+      part = []
+    }
+  }
+  if part.len() > 0 { out.push(part) }
+  return out
+}
+
+fn empty() -> int { return unique(["", ""]).len() - 1 }

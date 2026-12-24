@@ -1,4 +1,5 @@
 mod diff;
+mod fmt;
 mod gen;
 mod merge;
 mod prove;
@@ -44,12 +45,14 @@ Sotto 0.8.0
   sotto run file.sot [args]       compile and run
   sotto build file.sot [-o out]   compile to a program
   sotto check file.sot            report errors only
-  sotto test file.sot             run the `test` blocks in a file and its modules
+  sotto test file.sot [text]      run the `test` blocks in a file and its modules,
+                                  or only those with this text in their name
   sotto prove file.sot            list the checks that are left to run time
   sotto audit file.sot            show what a program and its modules can touch
   sotto diff old.sot new.sot      show what changed between two versions of a program
   sotto merge base.sot ours.sot theirs.sot [-o out.sot]
                                   combine two changes to one file; `git merge` can use it
+  sotto fmt file.sot ...          indent files the usual way, two spaces a level
   sotto emit file.sot             print the generated C
   sotto guide                     print the whole language on one page
 
@@ -62,7 +65,15 @@ Options, before the file:
   --json                          errors, tests, proofs, audits and differences as JSON
 ";
 
-const STD: &[(&str, &str)] = &[("std/json", include_str!("../std/json.sot")), (gen::HTTP, include_str!("../std/http.sot")), ("std/sha256", include_str!("../std/sha256.sot"))];
+const STD: &[(&str, &str)] = &[
+    ("std/base64", include_str!("../std/base64.sot")),
+    ("std/csv", include_str!("../std/csv.sot")),
+    (gen::HTTP, include_str!("../std/http.sot")),
+    ("std/json", include_str!("../std/json.sot")),
+    ("std/lines", include_str!("../std/lines.sot")),
+    ("std/sha256", include_str!("../std/sha256.sot")),
+    ("std/time", include_str!("../std/time.sot")),
+];
 
 #[derive(Default)]
 struct Sources {
@@ -71,6 +82,10 @@ struct Sources {
     seen: HashMap<PathBuf, usize>,
     /// Directory of the first file; every other module must live inside it.
     root: PathBuf,
+}
+
+fn only<T>(pos: Pos, msg: impl Into<String>) -> Result<T, Vec<Error>> {
+    Err(vec![Error { pos, msg: msg.into() }])
 }
 
 const OUTSIDE: &str = "a module must live in or below the directory of the file being compiled";
@@ -93,14 +108,14 @@ impl Sources {
         false
     }
 
-    fn load(&mut self, shown: &Path, builtin: Option<&str>, from: Pos) -> Result<usize, Error> {
-        let err = |e: std::io::Error| Error { pos: from, msg: format!("cannot read `{}`: {}", shown.display(), e) };
+    fn load(&mut self, shown: &Path, builtin: Option<&str>, from: Pos) -> Result<usize, Vec<Error>> {
+        let err = |e: std::io::Error| vec![Error { pos: from, msg: format!("cannot read `{}`: {}", shown.display(), e) }];
         let key = if builtin.is_some() { shown.to_path_buf() } else { shown.canonicalize().map_err(err)? };
         if self.mods.is_empty() {
             self.root = key.parent().unwrap().to_path_buf();
         }
         if builtin.is_none() && !key.starts_with(&self.root) {
-            return syntax::fail(from, OUTSIDE);
+            return only(from, OUTSIDE);
         }
         if let Some(i) = self.seen.get(&key) {
             return Ok(*i);
@@ -120,25 +135,25 @@ impl Sources {
             if let Item::Use { path, alias } = item {
                 if syntax::garbles(path) {
                     // It would garble every message and audit that names the file.
-                    return syntax::fail(*pos, "a module path cannot have control characters");
+                    return only(*pos, "a module path cannot have control characters");
                 }
                 let m = if path.starts_with("std/") {
                     match STD.iter().find(|s| s.0 == path) {
                         Some(s) => self.load(Path::new(path), Some(s.1), *pos)?,
                         None => {
                             let all: Vec<_> = STD.iter().map(|s| s.0).collect();
-                            return syntax::fail(*pos, format!("no module `{}`; there is {}", path, all.join(", ")));
+                            return only(*pos, format!("no module `{}`; there is {}", path, all.join(", ")));
                         }
                     }
                 } else if builtin.is_some() || Path::new(path).is_absolute() {
-                    return syntax::fail(*pos, "a module path must be relative to this file");
+                    return only(*pos, "a module path must be relative to this file");
                 } else if self.escapes(&shown.parent().unwrap().join(path)) {
-                    return syntax::fail(*pos, OUTSIDE);
+                    return only(*pos, OUTSIDE);
                 } else {
                     self.load(&shown.parent().unwrap().join(path), None, *pos)?
                 };
                 if self.mods[i].uses.insert(alias.clone(), m).is_some() {
-                    return syntax::fail(*pos, format!("`{}` is already defined in this module", alias));
+                    return only(*pos, format!("`{}` is already defined in this module", alias));
                 }
             }
         }
@@ -165,6 +180,15 @@ fn die(msg: impl std::fmt::Display) -> ! {
 }
 
 fn show_errors(src: &Sources, file: &str, errors: &[Error], as_json: bool) -> ! {
+    let rows = show(src, file, errors, "error", as_json);
+    if as_json {
+        println!("{{\"ok\":false,\"errors\":[{}]}}", rows);
+    }
+    exit(1)
+}
+
+/// Prints errors or warnings, or gives them as JSON.
+fn show(src: &Sources, file: &str, errors: &[Error], kind: &str, as_json: bool) -> String {
     let mut rows = vec![];
     for e in errors {
         let name = src.mods.get(e.pos.file).map_or(file, |m| &m.file);
@@ -175,7 +199,7 @@ fn show_errors(src: &Sources, file: &str, errors: &[Error], as_json: bool) -> ! 
             ));
             continue;
         }
-        eprintln!("{}:{}:{}: error: {}", name, e.pos.line, e.pos.col, e.msg);
+        eprintln!("{}:{}:{}: {}: {}", name, e.pos.line, e.pos.col, kind, e.msg);
         let line = src.text.get(e.pos.file).and_then(|t| t.split(|b| *b == b'\n').nth(e.pos.line as usize - 1));
         if let Some(line) = line.filter(|l| !l.iter().all(u8::is_ascii_whitespace)) {
             let mut line = String::from_utf8_lossy(line).replace('\t', " ");
@@ -185,10 +209,7 @@ fn show_errors(src: &Sources, file: &str, errors: &[Error], as_json: bool) -> ! 
             eprintln!("  {}\n  {:>w$}", line, "^", w = e.pos.col as usize);
         }
     }
-    if as_json {
-        println!("{{\"ok\":false,\"errors\":[{}]}}", rows.join(","));
-    }
-    exit(1)
+    rows.join(",")
 }
 
 fn cc(c: &str, out: &Path) {
@@ -228,6 +249,8 @@ struct Options {
     limits: Limits,
     /// Keep the checks that were proved, and report a proved one that fails.
     doubt: bool,
+    /// Nothing will run or be listed, so prove only what a `prove` asks for.
+    quick: bool,
 }
 
 fn parse_allow(list: &str) -> (Vec<Cap>, Limits) {
@@ -263,15 +286,15 @@ fn parse_allow(list: &str) -> (Vec<Cap>, Limits) {
 fn compile(file: &str, testing: bool, opt: &Options) -> (Sources, Output) {
     let mut src = Sources::default();
     if let Err(e) = src.load(Path::new(file), None, Pos { file: usize::MAX, line: 1, col: 1 }) {
-        show_errors(&src, file, &[e], opt.json);
+        show_errors(&src, file, &e, opt.json);
     }
     if src.text.iter().any(|t| [&b"Net"[..], b"Response", b"Request"].iter().any(|w| t.windows(w.len()).any(|x| x == *w))) {
         let (_, text) = STD.iter().find(|s| s.0 == gen::HTTP).unwrap();
         if let Err(e) = src.load(Path::new(gen::HTTP), Some(text), Pos { file: 0, line: 1, col: 1 }) {
-            show_errors(&src, file, &[e], opt.json);
+            show_errors(&src, file, &e, opt.json);
         }
     }
-    match gen::generate(&src.mods, testing, opt.doubt, &opt.limits) {
+    match gen::generate(&src.mods, testing, opt.doubt, opt.quick, &opt.limits) {
         Ok(out) => {
             if let Some(allowed) = &opt.allow {
                 let over: Vec<_> = out.caps.iter().filter(|c| !allowed.contains(c)).map(|c| format!("`{:?}`", c)).collect();
@@ -303,12 +326,16 @@ fn run(file: &str, args: &[String], opt: &Options) {
     }
 }
 
-fn test(file: &str, mut opt: Options) {
+fn test(file: &str, only: Option<&String>, mut opt: Options) {
     let dir = temp_name();
     // Outside of it, the program that runs the tests cannot touch any file.
     let files = dir.join("files");
     opt.limits.files = Some(files.to_str().unwrap_or_else(|| die("the directory for temporary files is not UTF-8")).to_string());
     let (src, out) = compile(file, true, &opt);
+    let chosen: Vec<_> = out.tests.iter().enumerate().filter(|t| only.map_or(true, |o| t.1 .1.contains(&o[..]))).collect();
+    if let (Some(o), true) = (only, chosen.is_empty()) {
+        die(format!("no test has `{}` in its name", o));
+    }
     make_dir(&dir);
     make_dir(&files);
     let exe = dir.join("program");
@@ -324,7 +351,7 @@ fn test(file: &str, mut opt: Options) {
         }
     };
     let (mut rows, mut failed) = (vec![], 0);
-    for (i, (module, name)) in out.tests.iter().enumerate() {
+    for (i, (module, name)) in chosen.iter().copied() {
         make_dir(&files.join(i.to_string()));
         // One process each, so a trap ends only its own test.
         let mut run = Command::new(&exe);
@@ -368,7 +395,7 @@ fn test(file: &str, mut opt: Options) {
     if opt.json {
         println!("{{\"ok\":{},\"tests\":[{}]}}", failed == 0, rows.join(","));
     } else {
-        println!("{} passed, {} failed", out.tests.len() as u32 - failed, failed);
+        println!("{} passed, {} failed", chosen.len() as u32 - failed, failed);
     }
     exit((failed > 0) as i32)
 }
@@ -463,7 +490,7 @@ fn cli() {
         args.push(a.into_string().unwrap_or_else(|_| die("arguments must be UTF-8")));
     }
     let cmd = if args.is_empty() { String::new() } else { args.remove(0) };
-    let mut opt = Options { json: false, allow: None, limits: Limits::default(), doubt: false };
+    let mut opt = Options { json: false, allow: None, limits: Limits::default(), doubt: false, quick: matches!(&cmd[..], "check" | "audit" | "diff") };
     let mut out = None;
     while args.first().map_or(false, |a| a.starts_with('-')) {
         let flag = args.remove(0);
@@ -484,11 +511,14 @@ fn cli() {
         "guide" => return print!("{}", include_str!("../docs/guide.md")),
         "" | "help" | "--help" | "-h" => return print!("{}", USAGE),
         "version" | "--version" | "-V" => return println!("sotto {}", env!("CARGO_PKG_VERSION")),
-        "run" | "build" | "check" | "test" | "audit" | "prove" | "diff" | "merge" | "emit" => {}
+        "run" | "build" | "check" | "test" | "audit" | "prove" | "diff" | "merge" | "fmt" | "emit" => {}
         _ => die(format!("unknown command `{}`\n\n{}", cmd, USAGE)),
     }
     if args.is_empty() {
         die(format!("`sotto {}` needs a file", cmd));
+    }
+    if cmd == "fmt" {
+        return args.iter().for_each(|f| fmt::fmt(f, opt.json));
     }
     let file = args.remove(0);
     let files = if cmd == "merge" { 2 } else { 0 };
@@ -508,19 +538,20 @@ fn cli() {
             _ => die("`sotto diff` needs two files: the old version of a program and the new one"),
         }
     }
-    if cmd != "run" && !args.is_empty() {
+    if cmd != "run" && args.len() > (cmd == "test") as usize {
         die(format!("unexpected argument `{}`", args[0]));
     }
     match &cmd[..] {
         "run" => run(&file, &args, &opt),
-        "test" => test(&file, opt),
+        "test" => test(&file, args.first(), opt),
         "audit" => audit(&file, &opt),
         "emit" => print!("{}", compile(&file, false, &opt).1.c),
         "prove" => prove(&file, &opt),
         "check" => {
-            compile(&file, !has_main(&file), &opt);
+            let (src, out) = compile(&file, !has_main(&file), &opt);
+            let rows = show(&src, &file, &out.warnings, "warning", opt.json);
             if opt.json {
-                println!("{{\"ok\":true,\"errors\":[]}}");
+                println!("{{\"ok\":true,\"errors\":[],\"warnings\":[{}]}}", rows);
             }
         }
         _ => {

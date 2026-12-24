@@ -1,0 +1,122 @@
+// Tables as text: fields between commas, and quotes around those that need them.
+
+// All rows, the header too. Blank lines are skipped.
+fn parse(s: str) -> [[str]]! { return parse_with(s, ',') }
+
+// For files with another separator, like `';'` or `'\t'`.
+fn parse_with(s: str, sep: int) -> [[str]]! requires sep != '"' && sep != '\n' && sep != '\r' {
+  var rows: [[str]] = []
+  var row: [str] = []
+  var at = 0
+  // Excel begins a file with these three bytes.
+  if s.starts_with("\xef\xbb\xbf") { at = 3 }
+  while at < s.len() {
+    if row.len() == 0 && (s[at] == '\n' || s[at] == '\r') {
+      at += 1
+      continue
+    }
+    if s[at] == '"' {
+      let start = at + 1
+      var doubled = false
+      at += 1
+      while true {
+        if at >= s.len() { return err("row {rows.len() + 1} has a quote that never closes", ErrorKind.Invalid) }
+        if s[at] == '"' {
+          if at + 1 >= s.len() || s[at + 1] != '"' { break }
+          doubled = true
+          at += 1
+        }
+        at += 1
+      }
+      let field = s[start..at]
+      row.push(if doubled { field.replace("\"\"", "\"") } else { field })
+      at += 1
+      if at < s.len() && s[at] != sep && s[at] != '\n' && s[at] != '\r' {
+        return err("row {rows.len() + 1} has text after a closing quote", ErrorKind.Invalid)
+      }
+    } else {
+      let start = at
+      while at < s.len() && s[at] != sep && s[at] != '\n' && s[at] != '\r' { at += 1 }
+      row.push(s[start..at])
+    }
+    if at < s.len() && s[at] == sep {
+      at += 1
+      if at == s.len() { row.push("") }
+    } else {
+      rows.push(row)
+      row = []
+    }
+  }
+  if row.len() > 0 { rows.push(row) }
+  return ok(rows)
+}
+
+// Each row after the first, by the names in the first.
+fn records(s: str) -> [[str: str]]! {
+  let rows = parse(s)?
+  var out: [[str: str]] = []
+  if rows.len() == 0 { return ok(out) }
+  let names = rows[0]
+  for i in 1..rows.len() {
+    let row = rows[i]
+    if row.len() != names.len() {
+      return err("row {i + 1} has {row.len()} fields, and the header {names.len()}", ErrorKind.Invalid)
+    }
+    var record: [str: str] = [:]
+    for j in 0..names.len() { record[names[j]] = row[j] }
+    if record.len() != names.len() { return err("the header has the same name twice", ErrorKind.Invalid) }
+    out.push(record)
+  }
+  return ok(out)
+}
+
+// The text of rows, one a line.
+fn text(rows: [[str]]) -> str {
+  var lines: [str] = []
+  for row in rows {
+    var fields: [str] = []
+    for field in row { fields.push(quoted(field)) }
+    // A line with nothing on it would be no row.
+    lines.push(if row == [""] { "\"\"\n" } else { fields.join(",") + "\n" })
+  }
+  return lines.join("")
+}
+
+private fn quoted(s: str) -> str {
+  if !s.contains(",") && !s.contains("\"") && !s.contains("\n") && !s.contains("\r") { return s }
+  return "\"" + s.replace("\"", "\"\"") + "\""
+}
+
+private fn why(r: [[str]]!) -> str {
+  match r {
+    ok(_) => return ""
+    err(why, kind) => {
+      assert kind == ErrorKind.Invalid
+      return why
+    }
+  }
+}
+
+test "rows" {
+  assert (parse("a,b\r\nc,\"d, \"\"e\"\"\n\"\n") ?? []) == [["a", "b"], ["c", "d, \"e\"\n"]]
+  assert (parse("\xef\xbb\xbfa,,\n\n,\n\"\"\nx,") ?? []) == [["a", "", ""], ["", ""], [""], ["x", ""]]
+  assert (parse("5\" pipe, x \rb") ?? []) == [["5\" pipe", " x "], ["b"]]
+  assert (parse("") ?? [["?"]]) == [] && (parse("\n\r\n") ?? [["?"]]) == []
+  assert (parse_with("a;b,c\t;", ';') ?? []) == [["a", "b,c\t", ""]]
+  assert why(parse("a\nb,\"c\n")) == "row 2 has a quote that never closes"
+  assert why(parse("\"a\"b")) == "row 1 has text after a closing quote"
+}
+
+test "text" {
+  let rows = [["a", "b c"], [""], ["1,2", "say \"hi\"\r\n"], ["", ""]]
+  assert text(rows) == "a,b c\n\"\"\n\"1,2\",\"say \"\"hi\"\"\r\n\"\n,\n"
+  assert (parse(text(rows)) ?? []) == rows && text([]) == ""
+}
+
+test "records" {
+  let all = records("name,age\nann,30\nbob,\n") ?? panic("records")
+  assert all.len() == 2 && all[0]["name"] == some("ann") && all[1]["age"] == some("")
+  assert (records("") ?? [[:]]) == [] && (records("name\n") ?? [[:]]) == []
+  match records("a,b\n1,2\n3\n") { ok(_) => panic("short row") err(e) => assert e == "row 3 has 1 fields, and the header 2" }
+  match records("a,a\n1,2\n") { ok(_) => panic("same name") err(e) => assert e.contains("twice") }
+}

@@ -194,6 +194,8 @@ pub struct Prover {
     work: usize,
     /// Also set while making a statement that is remembered: nothing may rely on the current facts.
     proving: bool,
+    /// Prove nothing, for a function whose proofs nobody will see.
+    pub off: bool,
 }
 
 impl Prover {
@@ -601,7 +603,7 @@ impl Prover {
     }
 
     pub fn exhausted(&self) -> bool {
-        self.work > BUDGET
+        self.off || self.work > BUDGET
     }
 
     // ------------------------------------------------------------ every element

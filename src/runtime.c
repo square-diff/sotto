@@ -39,12 +39,25 @@ static void show_tty(void) {
   if (tty_hidden) tcsetattr(0, TCSANOW, &saved_tty);
   tty_hidden = 0;
 }
-static COLD void trap(const char *at, const char *why) {
+// The calls that led here, innermost first. Each caller passes one on its own stack to each function of the program.
+typedef struct Frame { const struct Frame *up; const char *call; } Frame;
+static const Frame *here;  // the same during calls of the runtime that can stop the program because of their arguments
+static void show_path(const Frame *up) {
+  i64 n = 0, i = 0;
+  for (const Frame *f = up; f; f = f->up) n++;
+  for (const Frame *f = up; f; f = f->up, i++) {
+    if (n <= 20 || i < 10 || i >= n - 5) fprintf(stderr, "  in %s\n", f->call);
+    else if (i == 10) fprintf(stderr, "  ... %lld more calls\n", (long long)n - 15);
+  }
+}
+static COLD void trap_at(const Frame *up, const char *at, const char *why) {
   fflush(stdout);
   show_tty();
   fprintf(stderr, "trap: %s: %s\n", at, why);
+  show_path(up);
   _exit(101);
 }
+static COLD void trap(const char *at, const char *why) { trap_at(here, at, why); }
 static void on_overflow(int sig) {
   // Sotto code cannot reach a bad address any other way than by running off the stack.
   static const char msg[] = "trap: stack overflow\n";
@@ -115,8 +128,6 @@ static NOINLINE void str_free(Str *s) {
 }
 static inline Str *ret_s(Str *s) { s->rc++; return s; }
 static inline void rel_s(Str *s) { if (--s->rc == 0) str_free(s); }
-#define ret_Ss ret_s
-#define rel_Ss rel_s
 static inline void str_mark(Str *s) { s->secret = 1; }
 
 static Str *str_new(const char *d, i64 n) {
@@ -406,11 +417,12 @@ static void io_err(Str *s) {
   fwrite(s->d, 1, s->len, stderr);
   fputc('\n', stderr);
 }
-static COLD void trap_str(const char *at, Str *why) {
+static COLD void trap_str(const Frame *up, const char *at, Str *why) {
   fflush(stdout);
   show_tty();
   fprintf(stderr, "trap: %s: ", at);
   io_err(why);
+  show_path(up);
   _exit(101);
 }
 static bool io_line(bool secret, Str **out) {
@@ -591,6 +603,22 @@ static Files *files_new(int dir, bool readonly) {
 }
 static Files *files_root(void) { return files_new(-1, 0); }
 
+// `ErrorKind` in Sotto, in the order of ERROR_KINDS in gen.rs.
+enum { K_MISSING, K_DENIED, K_EXISTS, K_INVALID, K_TIMEOUT, K_UNREACHABLE, K_OTHER };
+// The kind of the error that a call is about to return. The compiler sets it to K_OTHER before each.
+static i64 err_kind;
+static const char *because(i64 kind, const char *why) { err_kind = kind; return why; }
+static const char *os_error(void) {
+  switch (errno) {
+    case ENOENT: case ENOTDIR: err_kind = K_MISSING; break;
+    case EACCES: case EPERM: case EROFS: err_kind = K_DENIED; break;
+    case EEXIST: case ENOTEMPTY: err_kind = K_EXISTS; break;
+    case EINVAL: case EISDIR: case ENAMETOOLONG: case ELOOP: err_kind = K_INVALID; break;
+    case ETIMEDOUT: err_kind = K_TIMEOUT; break;
+    default: err_kind = K_OTHER;
+  }
+  return strerror(errno);
+}
 static Str *fs_error(const char *what, Str *path, const char *why) {
   Str *s = str_alloc(0), *parts[] = { str_new(what, strlen(what)), str_new(" \"", 2), path, str_new("\": ", 3), str_new(why, strlen(why)) };
   rel_s(s);
@@ -598,28 +626,28 @@ static Str *fs_error(const char *what, Str *path, const char *why) {
   rel_s(parts[0]); rel_s(parts[1]); rel_s(parts[3]); rel_s(parts[4]);
   return s;
 }
-#define NO_LINKS "symbolic links are refused here"
+#define NO_LINKS because(K_DENIED, "symbolic links are refused here")
 typedef struct Spot { int dir; char *name; char *copy; const char *why; } Spot;
 
 /// Finds the directory and the last name of a path. A confined `Files` walks one component at a
 /// time from its open directory, refusing links, so nothing outside can be reached or raced.
 static Spot fs_spot(Files *f, Str *p, bool writes) {
   Spot s = { AT_FDCWD, p->d, 0, 0 };
-  if (writes && f->readonly) { s.why = "this Files is read-only"; return s; }
-  if (memchr(p->d, 0, p->len)) { s.why = "path contains a zero byte"; return s; }
+  if (writes && f->readonly) { s.why = because(K_DENIED, "this Files is read-only"); return s; }
+  if (memchr(p->d, 0, p->len)) { s.why = because(K_INVALID, "path contains a zero byte"); return s; }
   if (f->dir < 0) return s;
-  if (p->d[0] == '/') { s.why = "absolute paths are refused here"; return s; }
+  if (p->d[0] == '/') { s.why = because(K_DENIED, "absolute paths are refused here"); return s; }
   s.copy = obj_alloc(p->len + 1);
   memcpy(s.copy, p->d, p->len + 1);
   s.dir = fcntl(f->dir, F_DUPFD_CLOEXEC, 0);
   s.name = 0;
-  if (s.dir < 0) s.why = strerror(errno);
+  if (s.dir < 0) s.why = os_error();
   for (char *save, *c = strtok_r(s.copy, "/", &save); c && !s.why; c = strtok_r(0, "/", &save)) {
     if (!strcmp(c, ".")) continue;
-    if (!strcmp(c, "..")) { s.why = "`..` is refused here"; break; }
+    if (!strcmp(c, "..")) { s.why = because(K_DENIED, "`..` is refused here"); break; }
     if (s.name) {
       int next = openat(s.dir, s.name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-      if (next < 0) { s.why = strerror(errno); break; }
+      if (next < 0) { s.why = os_error(); break; }
       close(s.dir);
       s.dir = next;
     }
@@ -639,27 +667,37 @@ static Str *fs_open(Files *f, Str *p, int flags, const char *what, int *fd) {
   Spot s = fs_spot(f, p, (flags & O_ACCMODE) != O_RDONLY);
   if (!s.why) {
     *fd = openat(s.dir, s.name, flags | O_CLOEXEC | (f->dir >= 0 ? O_NOFOLLOW : 0), 0666);
-    if (*fd < 0) s.why = errno == ELOOP && f->dir >= 0 ? NO_LINKS : strerror(errno);
+    if (*fd < 0) s.why = errno == ELOOP && f->dir >= 0 ? NO_LINKS : os_error();
   }
   fs_done(&s);
   return s.why ? fs_error(what, p, s.why) : 0;
 }
-static Str *fs_read(Files *f, Str *p, Str **out) {
+/// Up to `count` bytes, beginning at byte `from`.
+static Str *fs_read(Files *f, Str *p, i64 from, i64 count, Str **out) {
+  if (from < 0 || count < 0) return fs_error("read", p, because(K_INVALID, "a position or a count cannot be below 0"));
   int fd;
   Str *err = fs_open(f, p, O_RDONLY, "read", &fd);
   if (err) return err;
   struct stat st;
-  Str *s = str_alloc(!fstat(fd, &st) && st.st_size > 0 ? st.st_size + 1 : 4096);
+  bool known = !fstat(fd, &st);
+  // A pipe is gone after one piece, and opening it again would wait forever.
+  if (count < INT64_MAX && known && !S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) {
+    close(fd);
+    return fs_error("read", p, because(K_INVALID, "only an ordinary file can be read in pieces"));
+  }
+  i64 room = known && st.st_size > from ? st.st_size - from + 1 : 4096;
+  Str *s = str_alloc(room < count ? room : count);
   s->secret = 1;  // so that growing wipes the old copy, in case this is a secret
-  ssize_t n;
-  for (;;) {
+  ssize_t n = from && lseek(fd, from, SEEK_SET) < 0 ? -1 : 0;
+  while (n >= 0 && s->len < count) {
     if (s->len == s->cap) s = str_reserve(s, s->cap + 1);
-    n = read(fd, s->d + s->len, s->cap - s->len);
-    if (n < 0 && errno == EINTR) continue;
-    if (n <= 0) break;
+    i64 left = count - s->len;
+    n = read(fd, s->d + s->len, s->cap - s->len < left ? s->cap - s->len : left);
+    if (n < 0 && errno == EINTR) n = 0;
+    else if (n <= 0) break;
     s->len += n;
   }
-  if (n < 0) { err = fs_error("read", p, strerror(errno)); rel_s(s); close(fd); return err; }
+  if (n < 0) { err = fs_error("read", p, os_error()); rel_s(s); close(fd); return err; }
   close(fd);
   s->d[s->len] = 0;
   s->secret = 0;
@@ -673,32 +711,32 @@ static Str *fs_write(Files *f, Str *p, Str *data, bool append) {
   for (i64 i = 0; i < data->len && !err;) {
     ssize_t n = write(fd, data->d + i, data->len - i);
     if (n >= 0) i += n;
-    else if (errno != EINTR) err = fs_error("write", p, strerror(errno));
+    else if (errno != EINTR) err = fs_error("write", p, os_error());
   }
-  if (close(fd) && !err) err = fs_error("write", p, strerror(errno));
+  if (close(fd) && !err) err = fs_error("write", p, os_error());
   return err;
 }
 static Str *fs_remove(Files *f, Str *p) {
   Spot s = fs_spot(f, p, 1);
-  if (!s.why && unlinkat(s.dir, s.name, 0)) s.why = strerror(errno);
+  if (!s.why && unlinkat(s.dir, s.name, 0)) s.why = os_error();
   fs_done(&s);
   return s.why ? fs_error("remove", p, s.why) : 0;
 }
 static Str *fs_make_dir(Files *f, Str *p) {
   Spot s = fs_spot(f, p, 1);
-  if (!s.why && mkdirat(s.dir, s.name, 0777)) s.why = strerror(errno);
+  if (!s.why && mkdirat(s.dir, s.name, 0777)) s.why = os_error();
   fs_done(&s);
   return s.why ? fs_error("make_dir", p, s.why) : 0;
 }
 static Str *fs_remove_dir(Files *f, Str *p) {
   Spot s = fs_spot(f, p, 1);
-  if (!s.why && unlinkat(s.dir, s.name, AT_REMOVEDIR)) s.why = strerror(errno);
+  if (!s.why && unlinkat(s.dir, s.name, AT_REMOVEDIR)) s.why = os_error();
   fs_done(&s);
   return s.why ? fs_error("remove_dir", p, s.why) : 0;
 }
 static const char *fs_stat(Files *f, Str *p, bool follow, struct stat *st) {
   Spot s = fs_spot(f, p, 0);
-  if (!s.why && fstatat(s.dir, s.name, st, follow && f->dir < 0 ? 0 : AT_SYMLINK_NOFOLLOW)) s.why = strerror(errno);
+  if (!s.why && fstatat(s.dir, s.name, st, follow && f->dir < 0 ? 0 : AT_SYMLINK_NOFOLLOW)) s.why = os_error();
   if (!s.why && follow && S_ISLNK(st->st_mode)) s.why = NO_LINKS;
   fs_done(&s);
   return s.why;
@@ -714,7 +752,7 @@ static bool fs_is(Files *f, Str *p, mode_t kind) {
 static Str *fs_size(Files *f, Str *p, i64 *out) {
   struct stat st;
   const char *why = fs_stat(f, p, 1, &st);
-  if (!why && !S_ISREG(st.st_mode)) why = "this is not a file";
+  if (!why && !S_ISREG(st.st_mode)) why = because(K_INVALID, "this is not a file");
   if (!why) *out = st.st_size;
   return why ? fs_error("size", p, why) : 0;
 }
@@ -741,12 +779,15 @@ static void fs_no_slash(Spot *s, Str *p) {
 }
 /// Moves the last name of each path and follows neither, so a link at the target is replaced, not written through.
 static Str *fs_rename(Files *f, Str *from, Str *to) {
-  Spot a = fs_spot(f, from, 1), b = fs_spot(f, to, 1);
+  Spot a = fs_spot(f, from, 1);
+  i64 kind = err_kind;
+  Spot b = fs_spot(f, to, 1);
+  if (a.why) err_kind = kind;
   if (f->dir < 0) { fs_no_slash(&a, from); fs_no_slash(&b, to); }
   struct stat st;
   const char *why = a.why ? a.why : b.why;
   if (!why && f->dir >= 0 && !fstatat(a.dir, a.name, &st, AT_SYMLINK_NOFOLLOW) && S_ISLNK(st.st_mode)) why = NO_LINKS;
-  if (!why && renameat(a.dir, a.name, b.dir, b.name)) why = strerror(errno);
+  if (!why && renameat(a.dir, a.name, b.dir, b.name)) why = os_error();
   fs_done(&a);
   fs_done(&b);
   if (!why) return 0;
@@ -760,11 +801,11 @@ static Str *fs_list(Files *f, Str *p, struct As **out) {
   Str *err = fs_open(f, p, O_RDONLY | O_DIRECTORY, "list", &fd);
   if (err) return err;
   DIR *d = fdopendir(fd);
-  if (!d) { err = fs_error("list", p, strerror(errno)); close(fd); return err; }
+  if (!d) { err = fs_error("list", p, os_error()); close(fd); return err; }
   struct As *a = As_new(8);
   for (struct dirent *e; (errno = 0, e = readdir(d));)
     if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) a = As_push(a, str_new(e->d_name, strlen(e->d_name)));
-  if (errno) { err = fs_error("list", p, strerror(errno)); rel_As(a); closedir(d); return err; }
+  if (errno) { err = fs_error("list", p, os_error()); rel_As(a); closedir(d); return err; }
   closedir(d);
   qsort(a->d, a->len, sizeof a->d[0], cmp_str);
   *out = a;

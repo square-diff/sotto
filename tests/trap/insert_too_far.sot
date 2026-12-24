@@ -1,0 +1,6 @@
+// trap: index out of range
+fn main(env: Env) {
+  var xs = [1, 2]
+  xs.insert(env.args().len() + 3, 9)
+  assert xs.len() == 3
+}
