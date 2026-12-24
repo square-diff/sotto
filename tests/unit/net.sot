@@ -66,6 +66,16 @@ test "redirects" (net: Net) {
   assert urls == ["https://a.example/a/one", "https://a.example/two?x=1", "https://a.example/away", "https://a.example/no"]
 }
 
+test "a page without a new address, one that is too large, and repeated headers" (net: Net) {
+  net.reply(ok(Response(status: 302, headers: ["Location": ""], body: "stay")))
+  assert (net.get("https://a.example/") ?? panic("get")).body == "stay"
+  net.reply(page(200, "".pad_left(100 * 1024 * 1024 + 1)))
+  match net.get("https://a.example/") { ok(_) => panic("too large") err(e) => assert e.contains("over 100 MB") }
+  net.reply(page(200, ""))
+  let _ = net.send("GET", "https://a.example/", ["X-A": "1", "x-a": "2"], "")
+  assert net.sent()[2].headers == ["x-a": "1, 2"]
+}
+
 test "http.reply is the same" (net: Net) {
   http.reply(net, page(200, "x"))
   assert http.sent(net).len() == 0

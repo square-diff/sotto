@@ -276,6 +276,7 @@ static const char *net_pretend(Net *n, Str *method, Str *url, struct As *headers
   }
   net_seen = all;
   if (reply->len == 1) return reply->d[0]->d;
+  if (reply->d[1]->len > NET_MAX_BODY) return "the response is over 100 MB";
   *status = atol(reply->d[0]->d);
   rel_s(r->body);
   r->body = strcmp(method->d, "HEAD") ? ret_s(reply->d[1]) : str_alloc(0);
@@ -318,7 +319,7 @@ static Str *net_raw(Net *n, Str *method, Str *url, struct As *headers, Str *body
       rel_s(here);
       Str *to = 0;
       for (i64 i = 0; i < r.headers->len; i += 2) if (same_word(r.headers->d[i], "location")) to = r.headers->d[i + 1];
-      next = to ? to->d : 0;
+      next = to && to->len ? to->d : 0;
       goto answered;
     }
     Lines *lines = 0;

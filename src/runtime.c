@@ -659,9 +659,19 @@ static Str *fs_modified(Files *f, Str *p, i64 *out) {
   *out = (i64)t.tv_sec * 1000 + t.tv_nsec / 1000000;
   return 0;
 }
+/// With a `/` after it, the system would follow a link.
+static void fs_no_slash(Spot *s, Str *p) {
+  i64 n = p->len;
+  while (n > 1 && p->d[n - 1] == '/') n--;
+  if (s->why || n == p->len) return;
+  s->name = s->copy = obj_alloc(n + 1);
+  memcpy(s->copy, p->d, n);
+  s->copy[n] = 0;
+}
 /// Moves the last name of each path and follows neither, so a link at the target is replaced, not written through.
 static Str *fs_rename(Files *f, Str *from, Str *to) {
   Spot a = fs_spot(f, from, 1), b = fs_spot(f, to, 1);
+  if (f->dir < 0) { fs_no_slash(&a, from); fs_no_slash(&b, to); }
   struct stat st;
   const char *why = a.why ? a.why : b.why;
   if (!why && f->dir >= 0 && !fstatat(a.dir, a.name, &st, AT_SYMLINK_NOFOLLOW) && S_ISLNK(st.st_mode)) why = NO_LINKS;

@@ -8,14 +8,29 @@ use std::io::Write;
 use std::os::unix::{fs::DirBuilderExt, process::ExitStatusExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{exit, Command, Stdio};
+use std::sync::atomic::{AtomicI32, Ordering::SeqCst};
 use syntax::{Error, Item, Pos};
 
 extern "C" {
     fn signal(sig: i32, handler: usize) -> usize;
+    fn kill(pid: i32, sig: i32) -> i32;
 }
+const SIGHUP: i32 = 1;
+const SIGKILL: i32 = 9;
+const SIGTERM: i32 = 15;
 const SIGINT: i32 = 2;
 const SIG_IGN: usize = 1;
-const SIG_DFL: usize = 0;
+
+/// The test that runs now, and the signal that asked to stop.
+static CHILD: AtomicI32 = AtomicI32::new(0);
+static STOP: AtomicI32 = AtomicI32::new(0);
+extern "C" fn stop(sig: i32) {
+    STOP.store(sig, SeqCst);
+    let child = CHILD.load(SeqCst);
+    if child > 0 {
+        unsafe { kill(child, SIGKILL) };
+    }
+}
 
 const USAGE: &str = "\
 Sotto 0.5.0
@@ -94,7 +109,7 @@ impl Sources {
         let items = syntax::parse(&self.text[i], i)?;
         for (pos, item) in &items {
             if let Item::Use { path, alias } = item {
-                if path.chars().any(char::is_control) || syntax::find_bidi(path.as_bytes()).is_some() {
+                if syntax::garbles(path) {
                     // It would garble every message and audit that names the file.
                     return syntax::fail(*pos, "a module path cannot have control characters");
                 }
@@ -289,22 +304,37 @@ fn test(file: &str, mut opt: Options) {
     make_dir(&files);
     let exe = dir.join("program");
     cc(&out.c, &exe);
+    // Whatever ends this process also ends the test, and then it still cleans up.
+    for sig in [SIGHUP, SIGINT, SIGTERM] {
+        unsafe { signal(sig, stop as extern "C" fn(i32) as usize) };
+    }
+    let clean = || {
+        // `rm` also manages a tree that is deeper than the limits on open files and on the length of a path.
+        if !Command::new("rm").arg("-rf").arg(&dir).status().map_or(false, |s| s.success()) {
+            eprintln!("error: cannot remove {}", dir.display());
+        }
+    };
     let (mut rows, mut failed) = (vec![], 0);
     for (i, (module, name)) in out.tests.iter().enumerate() {
         make_dir(&files.join(i.to_string()));
         // One process each, so a trap ends only its own test.
         let child = Command::new(&exe).arg(i.to_string()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
-        // Ctrl-C ends the test; this process stays to clean up after it.
-        unsafe { signal(SIGINT, SIG_IGN) };
-        let r = child.and_then(|c| c.wait_with_output());
-        unsafe { signal(SIGINT, SIG_DFL) };
-        let r = match r {
-            Ok(r) if r.status.signal() != Some(SIGINT) => r,
-            r => {
-                let _ = std::fs::remove_dir_all(&dir);
-                r.map_or_else(|e| die(e), |_| exit(128 + SIGINT))
+        if let Ok(c) = &child {
+            CHILD.store(c.id() as i32, SeqCst);
+            if STOP.load(SeqCst) > 0 {
+                stop(STOP.load(SeqCst));
             }
-        };
+        }
+        let r = child.and_then(|c| c.wait_with_output());
+        CHILD.store(0, SeqCst);
+        if STOP.load(SeqCst) > 0 {
+            clean();
+            exit(128 + STOP.load(SeqCst));
+        }
+        let r = r.unwrap_or_else(|e| {
+            clean();
+            die(e)
+        });
         let file = &src.mods[*module].file;
         let (ok, why) = (r.status.success(), String::from_utf8_lossy(&r.stderr).trim().to_string());
         failed += !ok as u32;
@@ -312,16 +342,22 @@ fn test(file: &str, mut opt: Options) {
             rows.push(format!("{{\"file\":{},\"name\":{},\"ok\":{},\"output\":{}}}", json(file), json(name), ok, json(&why)));
         } else {
             let place = if *module > 0 { format!("{}: ", file) } else { String::new() };
-            println!("{} {}{}{}", if ok { "ok  " } else { "FAIL" }, place, name, if ok { String::new() } else { format!("\n     {}", why) });
+            println!("{} {}{}{}", if ok { "ok  " } else { "FAIL" }, place, name, if ok { String::new() } else { format!("\n     {}", why.replace('\n', "\n     ")) });
         }
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    clean();
     if opt.json {
         println!("{{\"ok\":{},\"tests\":[{}]}}", failed == 0, rows.join(","));
     } else {
         println!("{} passed, {} failed", out.tests.len() as u32 - failed, failed);
     }
     exit((failed > 0) as i32)
+}
+
+/// Quotes a file name that could be taken for other parts of the line.
+fn in_line(name: &str) -> String {
+    let plain = name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-./".contains(&b));
+    if plain { name.to_string() } else { format!("{:?}", name) }
 }
 
 fn audit(file: &str, opt: &Options) {
@@ -333,7 +369,7 @@ fn audit(file: &str, opt: &Options) {
             let value = u.value.as_ref().map_or("null".into(), |v| json(v));
             format!(
                 "{{\"file\":{},\"line\":{},\"col\":{},\"call\":{},\"value\":{}}}",
-                json(&src.mods[u.pos.file].file), u.pos.line, u.pos.col, json(&u.call), value
+                json(&src.mods[u.pos.file].label()), u.pos.line, u.pos.col, json(&u.call), value
             )
         }).collect();
         let list = |all: &[String]| all.iter().map(|s| json(s)).collect::<Vec<_>>().join(",");
@@ -351,7 +387,7 @@ fn audit(file: &str, opt: &Options) {
     let mut given: Vec<_> = out.grants.iter().map(|g| {
         let holds = if g.holds.is_empty() { String::new() } else { format!(" with {} inside", g.holds.join(", ")) };
         let limits = if g.limits.is_empty() { String::new() } else { format!(", {}", g.limits.join("; or ")) };
-        format!("  {} {}({}) gets {}{}{}, from {}", g.to, g.function, g.param, g.ty, holds, limits, g.from)
+        format!("  {} {}({}) gets {}{}{}, from {}", in_line(&g.to), g.function, g.param, g.ty, holds, limits, in_line(&g.from))
     }).collect();
     given.dedup();
     println!("given to other modules:{}", if given.is_empty() { " none" } else { "" });
@@ -359,7 +395,7 @@ fn audit(file: &str, opt: &Options) {
     println!("used:{}", if out.uses.is_empty() { " none" } else { "" });
     for u in &out.uses {
         let what = u.value.iter().fold(u.call.clone(), |c, v| c + " " + v);
-        println!("  {:<34} {}:{}:{}", what, src.mods[u.pos.file].file, u.pos.line, u.pos.col);
+        println!("  {:<34} {}:{}:{}", what, in_line(&src.mods[u.pos.file].label()), u.pos.line, u.pos.col);
     }
 }
 

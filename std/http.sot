@@ -18,8 +18,13 @@ fn send(net: Net, method: str, url: str, headers: [str: str], body: str) -> Resp
 }
 
 fn response(raw: [str]) -> Response! {
+  return ok(Response(status: parse_int(raw[0]) ?? 0, headers: pairs(raw[2..]), body: raw[1]))
+}
+
+// Joins repeated headers.
+fn pairs(raw: [str]) -> [str: str] {
   var found: [str: str] = [:]
-  var i = 2
+  var i = 0
   while i + 1 < raw.len() {
     let name = raw[i]
     match found[name] {
@@ -28,7 +33,7 @@ fn response(raw: [str]) -> Response! {
     }
     i += 2
   }
-  return ok(Response(status: parse_int(raw[0]) ?? 0, headers: found, body: raw[1]))
+  return found
 }
 
 // The next two only work in a `test`, where a `Net` never connects.
@@ -53,12 +58,8 @@ fn sent(net: Net) -> [Request] {
   var all: [Request] = []
   var i = 0
   while i + 3 < raw.len() {
-    var headers: [str: str] = [:]
     let next = i + 4 + (parse_int(raw[i + 3]) ?? 0)
-    for j in 0..(next - i - 4) / 2 {
-      headers[raw[i + 4 + 2 * j]] = raw[i + 5 + 2 * j]
-    }
-    all.push(Request(method: raw[i], url: raw[i + 1], headers: headers, body: raw[i + 2]))
+    all.push(Request(method: raw[i], url: raw[i + 1], headers: pairs(raw[i + 4..next]), body: raw[i + 2]))
     i = next
   }
   return all

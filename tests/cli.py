@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Checks the command line: --allow, --json, exit codes, and secrets typed at a terminal."""
-import json, os, pty, subprocess, sys, tempfile
+import json, os, pty, resource, shutil, signal, subprocess, sys, tempfile, time
 
-sotto = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../target/release/sotto")
+root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sotto = root + "/target/release/sotto"
 sotto = os.environ.get("SOTTO", sotto)
 os.chdir(tempfile.mkdtemp())
 
@@ -55,6 +56,29 @@ assert [(t["file"], t["name"], t["ok"]) for t in rows][-1] == ("in/mod.sot", "in
 assert run("test", "--allow", "Files=in", "in/mod.sot")[0] == 0 and not os.path.exists("in/f")
 assert os.listdir(os.environ["TMPDIR"]) == [], os.listdir(os.environ["TMPDIR"])
 
+# It goes away even when it is deeper than the limit on open files, and when something stops the run.
+write("deep.sot", '''test "deep" (fs: Files) {
+  var at = fs
+  for i in 0..600 {
+    at.make_dir("d") ?? panic("make_dir")
+    at = at.only("d") ?? panic("only")
+  }
+}
+''')
+few = lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (256, 256))
+assert run("test", "deep.sot", preexec_fn=few)[0] == 0 and os.listdir(os.environ["TMPDIR"]) == []
+write("forever.sot", 'test "x" (fs: Files) {\n  fs.write("up", "") ?? panic("w")\n  while true { }\n}\n')
+for sig in [signal.SIGTERM, signal.SIGINT]:
+    p = subprocess.Popen([sotto, "test", "forever.sot"], stdout=subprocess.DEVNULL)
+    for _ in range(600):
+        if any("up" in files for _, _, files in os.walk(os.environ["TMPDIR"])): break
+        time.sleep(0.05)
+    p.send_signal(sig)
+    assert p.wait(30) == 128 + sig and os.listdir(os.environ["TMPDIR"]) == []
+write("lines.sot", 'test "x" (io: Console) {\n  io.error("a\\nok   forged")\n  assert "b\\nok   forged" == ""\n}\n')
+out = run("test", "lines.sot")[1]
+assert out.count("\nok") == 0 and '"b\\nok   forged" == ""' in out, out
+
 # ---- links, which a confined `Files` never follows
 os.symlink("../../a.txt", "in/side/out"); os.symlink("a.txt", "in/near"); os.symlink("..", "in/up"); os.symlink("side", "in/also")
 write("links.sot", '''fn say(io: Console, r: void!) { match r { ok => io.print("ok") err(e) => io.print(e) } }
@@ -81,6 +105,12 @@ os.chdir("in")
 code, out, _ = run("run", "../links.sot")
 os.chdir("..")
 assert out.startswith("true true false true 6 "), out
+
+# `rename` moves a link itself, even when a `/` follows it.
+os.mkdir("real"); os.symlink("real", "link")
+write("slash.sot", 'fn main(fs: Files) -> void! {\n  fs.rename("link/", "moved//")?\n  fs.write("plain", "")?\n  return fs.rename("plain", "moved/")\n}\n')
+code, _, err = run("run", "slash.sot")
+assert code == 0 and os.path.isdir("real") and os.path.isfile("moved") and not os.path.islink("moved"), err
 
 # ---- what modules are given
 write("in/helper.sot", '''use "std/http" as http
@@ -132,6 +162,22 @@ assert audit('  match net.only("a.example") { ok(n) => { let _ = h.fetch(n) } er
 assert audit('  h.maybe(net.only("a.example"))') == ['maybe(net) gets Net!, only "a.example", from audit.sot']
 assert audit("") == []
 assert "given to other modules: none" in run("audit", "read.sot")[1]
+# Names of files cannot pass for something else.
+odd = "in/x.sot f(io) gets Console, from y.sot"
+write(odd, "fn log(io: Console) { io.print(\"x\") }\n")
+write("odd.sot", 'use "%s" as h\nfn main(io: Console) { h.log(io) }\n' % odd)
+out = run("audit", "odd.sot")[1]
+assert '\n  "%s" log(io) gets Console, from odd.sot\n' % odd in out and '"%s":1:25' % odd in out, out
+os.mkdir("std")
+write("std/http", "fn log(io: Console) { io.print(\"x\") }\n")
+write("std/app.sot", 'use "http" as h\nfn main(io: Console) { h.log(io) }\n')
+assert "\n  ./std/http log(io) gets Console, from ./std/app.sot\n" in run("audit", "std/app.sot")[1]
+# A copy of a module of the standard library is under the same rules.
+shutil.copy(root + "/std/http.sot", "copy.sot")
+for call in ["reply(net, err(\"no\"))", "sent(net).len()"]:
+    write("copied.sot", 'use "copy.sot" as h\nfn main(net: Net) { let x = h.%s }\n' % call)
+    code, _, err = run("check", "copied.sot")
+    assert code == 1 and "only works directly inside a `test`" in err, err
 # A test passes nothing to the program.
 assert audit("", extra='test "t" (net: Net) { let _ = h.fetch(net) }') == []
 # Moving code changes nothing that is given.

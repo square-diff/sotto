@@ -58,6 +58,13 @@ pub struct Module {
     pub uses: HashMap<String, usize>,
 }
 
+impl Module {
+    /// Its name in the audit. Only the standard library is called `std/...`.
+    pub fn label(&self) -> String {
+        if self.builtin || !self.file.starts_with("std/") { self.file.clone() } else { format!("./{}", self.file) }
+    }
+}
+
 struct StructDef {
     name: String,
     pos: Pos,
@@ -717,14 +724,14 @@ impl<'a> Gen<'a> {
                 all.push("not reached from `main`".into());
             }
             out.push(Grant {
-                to: self.mods[to.module].file.clone(),
+                to: self.mods[to.module].label(),
                 function: to.name.clone(),
                 index: p.param,
                 param: name.clone(),
                 ty: self.show(t),
                 holds: if self.one_cap(t) { vec![] } else { caps.iter().map(|c| format!("{:?}", c)).collect() },
                 limits: all,
-                from: self.mods[from.module].file.clone(),
+                from: self.mods[from.module].label(),
                 line: p.pos.line,
                 col: p.pos.col,
             });
@@ -2332,15 +2339,11 @@ impl<'a> Gen<'a> {
                 let at = self.at(s.pos);
                 // Say what the two sides were. What can be compared holds no secret.
                 let (mut sides, op) = (vec![], self.literal(format!(" {} ", op).as_bytes()));
-                for (x, pos) in [(x, a.pos), (y, b.pos)] {
-                    sides.push(if matches!(x.ty, Int | Float | Bool | Str) {
-                        self.text(x, pos)?.c
-                    } else {
-                        let all = self.shown(&x.ty, &x.c);
-                        let c = self.fresh();
-                        self.put(format!("Str *{}; {{ Str *out = str_alloc(0); {} {0} = say_end(out); }}", c, all));
-                        c
-                    });
+                for x in [x, y] {
+                    let all = self.shown(&x.ty, &x.c);
+                    let c = self.fresh();
+                    self.put(format!("Str *{}; {{ Str *out = str_alloc(0); {} {0} = say_end(out); }}", c, all));
+                    sides.push(c);
                 }
                 let head = self.literal(if proved { b"the prover was wrong: " } else { b"assertion failed: " });
                 self.put(format!("trap_str({}, str_join(4, (Str *[]){{ {}, {}, {}, {} }}));", at, head, sides[0], op, sides[1]));
@@ -3650,7 +3653,7 @@ impl<'a> Gen<'a> {
     fn invoke(&mut self, i: usize, first: Option<Op>, args: &[Arg], mut_ok: bool, pos: Pos) -> R<Op> {
         let d = &self.fns[i];
         let (name, params, ret) = (d.name.clone(), d.params.clone(), d.ret.clone());
-        if !self.in_test && Some(d.module) == self.http() && matches!(&name[..], "reply" | "sent") {
+        if !self.in_test && self.mods[d.module].builtin && matches!(&name[..], "reply" | "sent") {
             return fail(pos, format!("`{}` only works directly inside a `test`", name));
         }
         let received = first.is_some();

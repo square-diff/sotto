@@ -1,0 +1,2 @@
+// trap: assertion failed: "a\\nb" == "xx* \.\.\.$
+fn main() { assert "a\nb" == "".pad_left(200000).replace(" ", "x") }

@@ -1,0 +1,2 @@
+// error: the name of a test cannot have control characters
+test "a\nok   b" { }

@@ -241,7 +241,7 @@ fn main(io: Console, fs: Files) -> void! { ... }
 
 `fs.only(dir)` gives a `Files` whose paths are relative to `dir` and cannot leave it. The directory is opened once; each path is then resolved beneath it one component at a time, and absolute paths, `..` components and symbolic links are refused, so there is nothing to race. `dir` itself follows the rules of the `Files` it came from. `readonly()` refuses `write`, `append`, `rename`, `remove`, `make_dir` and `remove_dir`. Neither can be undone. A path containing a zero byte is always an error. `exists` and `is_…` are false for a refused path.
 
-`rename` replaces a file at `to` in one step: others see the old one or the new one, never a part. It does not wait for the disk, and it fails between file systems. Both paths follow the rules above. A link at `to` is itself replaced, and a confined `Files` refuses to move a link. Without confinement, everything but `rename`, `remove`, `remove_dir` and `is_link` follows links. A confined `Files` can tell with `is_link` that a name is a link, and nothing more.
+`rename` replaces a file at `to` in one step: others see the old one or the new one, never a part. It does not wait for the disk, and it fails between file systems. Both paths follow the rules above. A link is itself moved or replaced, also when a `/` follows its name, and a confined `Files` refuses to move a link. Without confinement, everything but `rename`, `remove`, `remove_dir` and `is_link` follows links. A confined `Files` can tell with `is_link` that a name is a link, and nothing more.
 
 ### Network
 
@@ -312,6 +312,7 @@ used:
 - The second has a line for every parameter through which a module gets a capability from another module, the standard library included. Capabilities of `main` are followed through calls, `let`, `?`, `match` and `?? return`. The narrowing is shown in the order it was done, and `in full` means all that `main` was given. If a function is called in several ways, all are listed: `in full; or only "a.example"`.
 - What the compiler does not follow is `limits not known`: a capability from a `var`, a struct, an array, an `if` value or the result of a function. A host or directory that is not a literal or a `const` is `(decided at run time)`. `not reached from main` means that no call leads there.
 - `Files` and `Net` have limits; for the other capabilities only the name is shown. A type with capabilities inside is shown as `Kit with Net inside`.
+- The name of a file with unusual characters is in quotes. A file of the program below a directory `std` starts with `./`; only the standard library is called `std/...`.
 - This list is sorted by name and has no line numbers, so two versions of a program can be compared with `diff`. `--json` has the positions, as `given`.
 
 ## 12. Not in 0.5

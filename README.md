@@ -23,8 +23,7 @@ open a file or a connection, and neither can any module it imports. You can tell
   refuses code that asks for more, and confines it to one directory and one host. `sotto audit` lists every place
   a program touches the outside world, and what each module is given: `net` in full, or only one host.
 - **Reliable.** No null, no exceptions, no ignored errors. Overflow and bad indexes stop the
-  program and say where. Tests live next to the code,
-  with files, network and clock of their own.
+  program and say where. Tests live next to the code, with files, network and clock of their own.
 - **Secure.** Memory safe, with no `unsafe` and no calls into C.
 - **Private.** A `secret` value cannot be printed, branched on or stored in public data. Only code
   that was handed `Declassify` can reveal it. The compiler sends nothing anywhere, and a program

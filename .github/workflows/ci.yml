@@ -15,5 +15,5 @@ jobs:
       - run: tests/run.sh
       - run: DOUBT=1 tests/run.sh
       - run: python3 tests/fuzz.py 0 12
-      - run: SAN=1 tests/run.sh tests/ok/*.sot
+      - run: SAN=1 tests/run.sh tests/ok/*.sot tests/unit/*.sot
         if: runner.os == 'macOS'

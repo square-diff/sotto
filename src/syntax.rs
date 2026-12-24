@@ -429,6 +429,11 @@ pub fn find_bidi(s: &[u8]) -> Option<(usize, u32)> {
     })
 }
 
+/// Whether a name would garble the messages that show it.
+pub fn garbles(s: &str) -> bool {
+    s.chars().any(char::is_control) || find_bidi(s.as_bytes()).is_some()
+}
+
 pub fn parse(src: &[u8], file: usize) -> R<Vec<(Pos, Item)>> {
     if let Some((at, code)) = find_bidi(src) {
         let line = src[..at].iter().filter(|c| **c == b'\n').count() as u32 + 1;
@@ -602,7 +607,11 @@ impl Parser {
             return Ok(Item::Fn { name, params, ret, requires, ensures, body: self.block()?, is_test: false });
         }
         if self.eat("test") {
+            let pos = self.pos();
             let name = self.plain_string()?;
+            if garbles(&name) {
+                return fail(pos, "the name of a test cannot have control characters");
+            }
             let params = if self.eat("(") { self.list(")", |p| p.param())? } else { vec![] };
             let (requires, ensures) = (vec![], vec![]);
             return Ok(Item::Fn { name, params, ret: None, requires, ensures, body: self.block()?, is_test: true });
