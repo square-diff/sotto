@@ -1,10 +1,16 @@
 //! Lexer, syntax tree and parser.
 
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Clone, Copy, PartialEq, Default)]
 pub struct Pos {
     pub file: usize,
     pub line: u32,
     pub col: u32,
+}
+/// Prints nothing, so that the debug text of a definition is the same wherever it stands. `sotto diff` compares that.
+impl std::fmt::Debug for Pos {
+    fn fmt(&self, _: &mut std::fmt::Formatter) -> std::fmt::Result {
+        Ok(())
+    }
 }
 
 #[derive(Debug)]

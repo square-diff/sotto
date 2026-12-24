@@ -1,4 +1,4 @@
-# Sotto language reference, version 0.6
+# Sotto language reference, version 0.7
 
 Sotto is a small, statically typed language that compiles to native code. It is meant for code
 that agents write and experienced developers review: the syntax is familiar, there is one way to
@@ -295,11 +295,12 @@ sotto check file.sot
 sotto test file.sot       // its tests, and those of the modules it imports
 sotto prove file.sot      // which checks are proved, and which run
 sotto audit file.sot      // what the program can touch, and where
+sotto diff old.sot new.sot // what changed between two versions of a program
 sotto emit file.sot       // print the generated C
 sotto guide               // the language on one page
 ```
 
-Options go before the file. `--json` prints errors, test results, proofs and audits as one JSON object. `--doubt`, for `run`, `build`, `test` and `emit`, keeps the proved checks too, and says `the prover was wrong` if one of them fails. `--allow Console,Files=dir` makes `run`, `build`, `check` and `audit` refuse a program whose `main` asks for any other capability; `Files=dir` also confines `Files` to that directory, and `Net=host` limits `Net` to that host. Use it to run code you have not read.
+Options go before the file. `--json` prints errors, test results, proofs, audits and differences as one JSON object. `--doubt`, for `run`, `build`, `test` and `emit`, keeps the proved checks too, and says `the prover was wrong` if one of them fails. `--allow Console,Files=dir` makes `run`, `build`, `check` and `audit` refuse a program whose `main` asks for any other capability; `Files=dir` also confines `Files` to that directory, and `Net=host` limits `Net` to that host. Use it to run code you have not read.
 
 Compile errors look like `file:line:col: error: message` and exit with 1. Independent type errors are all reported in one go. A syntax error, or a module that cannot be read, stops the compiler and is reported alone.
 
@@ -326,6 +327,32 @@ used:
 - The name of a file with unusual characters is in quotes. A file of the program below a directory `std` starts with `./`; only the standard library is called `std/...`.
 - This list is sorted by name and has no line numbers, so two versions of a program can be compared with `diff`. `--json` has the positions, as `given`.
 
-## 12. Not in 0.6
+### Diff
+
+`sotto diff old/main.sot new/main.sot` compares two versions of a program with the modules that each imports. Both must compile. It needs no version control: any two copies will do.
+
+```
+access:
+  - lib/api.sot fetch(net) gets Net, only "a.example", from main.sot
+  + lib/api.sot fetch(net) gets Net, in full, from main.sot
+  + lib/api.sot has the address "https://b.example/log"
+definitions:
+  renamed  fn total, was fn count  main.sot:14
+    -   13  fn count(xs: [int]) -> int {
+    +   14  fn total(xs: [int]) -> int {
+  changed  fn main  main.sot:21
+    -   21    io.print(api.fetch(net.only("a.example")?))
+    +   22    io.print(api.fetch(net))
+comments, layout or order:
+  lib/log.sot
+```
+
+- `access` compares what `sotto audit` lists: the capabilities of `main`, what modules are given, addresses, and which methods of capabilities each module uses. The limits of those lists hold here too: no change in access is no proof that an update is harmless.
+- `definitions` compares what the compiler reads, so comments, layout and the order of definitions do not count. Each is `added`, `removed`, `changed`, `renamed` or `moved` to another module. One that was both changed and renamed or moved is shown as one `removed` and one `added`. Line numbers of `-` are those of the old file.
+- The last list names the modules with other differences in their text. They do not run, but an agent may read them.
+- Modules are matched by their path from the directory of the file that is given, and those two files with each other. Files that nothing imports are not compared.
+- Control characters in the lines shown are replaced by `�`.
+
+## 12. Not in 0.7
 
 Generics, closures, methods on your own types, threads, HTTP servers and other network protocols, private module members, a package manager.

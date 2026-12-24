@@ -1,8 +1,9 @@
+mod diff;
 mod gen;
 mod prove;
 mod syntax;
 
-use gen::{Cap, Limits, Module, Output, CAPS};
+use gen::{Cap, Grant, Limits, Module, Output, CAPS};
 use std::collections::HashMap;
 use std::io::Write;
 use std::os::unix::{fs::DirBuilderExt, process::CommandExt, process::ExitStatusExt};
@@ -37,7 +38,7 @@ extern "C" fn stop(sig: i32) {
 }
 
 const USAGE: &str = "\
-Sotto 0.6.0
+Sotto 0.7.0
 
   sotto run file.sot [args]       compile and run
   sotto build file.sot [-o out]   compile to a program
@@ -45,6 +46,7 @@ Sotto 0.6.0
   sotto test file.sot             run the `test` blocks in a file and its modules
   sotto prove file.sot            list the checks that are left to run time
   sotto audit file.sot            show what a program and its modules can touch
+  sotto diff old.sot new.sot      show what changed between two versions of a program
   sotto emit file.sot             print the generated C
   sotto guide                     print the whole language on one page
 
@@ -54,7 +56,7 @@ Options, before the file:
                                   `Net=host` to that host; give more with commas
   --doubt                         keep the checks that were proved, in case the
                                   prover is wrong
-  --json                          errors, tests, proofs and audits as JSON
+  --json                          errors, tests, proofs, audits and differences as JSON
 ";
 
 const STD: &[(&str, &str)] = &[("std/json", include_str!("../std/json.sot")), (gen::HTTP, include_str!("../std/http.sot")), ("std/sha256", include_str!("../std/sha256.sot"))];
@@ -374,8 +376,18 @@ fn in_line(name: &str) -> String {
     if plain { name.to_string() } else { format!("{:?}", name) }
 }
 
+/// One line on a capability that a module gets from another.
+fn given(g: &Grant, to: &str, from: &str) -> String {
+    let holds = if g.holds.is_empty() { String::new() } else { format!(" with {} inside", g.holds.join(", ")) };
+    let limits = if g.limits.is_empty() { String::new() } else { format!(", {}", g.limits.join("; or ")) };
+    format!("{} {}({}) gets {}{}{}, from {}", to, g.function, g.param, g.ty, holds, limits, from)
+}
+
 fn audit(file: &str, opt: &Options) {
-    let (src, out) = compile(file, false, opt);
+    let (src, mut out) = compile(file, false, opt);
+    if !out.caps.contains(&Cap::Net) {
+        out.addresses.clear();
+    }
     let caps: Vec<_> = out.caps.iter().map(|c| format!("{:?}", c)).collect();
     if opt.json {
         let caps: Vec<_> = caps.iter().map(|c| json(c)).collect();
@@ -402,14 +414,10 @@ fn audit(file: &str, opt: &Options) {
     }
     println!("capabilities: {}", if caps.is_empty() { "none".into() } else { caps.join(", ") });
     // Without line numbers, so that comparing two versions shows only what changed.
-    let mut given: Vec<_> = out.grants.iter().map(|g| {
-        let holds = if g.holds.is_empty() { String::new() } else { format!(" with {} inside", g.holds.join(", ")) };
-        let limits = if g.limits.is_empty() { String::new() } else { format!(", {}", g.limits.join("; or ")) };
-        format!("  {} {}({}) gets {}{}{}, from {}", in_line(&g.to), g.function, g.param, g.ty, holds, limits, in_line(&g.from))
-    }).collect();
-    given.dedup();
-    println!("given to other modules:{}", if given.is_empty() { " none" } else { "" });
-    given.iter().for_each(|g| println!("{}", g));
+    let mut grants: Vec<_> = out.grants.iter().map(|g| given(g, &in_line(&g.to), &in_line(&g.from))).collect();
+    grants.dedup();
+    println!("given to other modules:{}", if grants.is_empty() { " none" } else { "" });
+    grants.iter().for_each(|g| println!("  {}", g));
     if out.caps.contains(&Cap::Net) {
         println!("addresses in the text:{}", if out.addresses.is_empty() { " none" } else { "" });
         out.addresses.iter().for_each(|(m, a)| println!("  {} {}", in_line(m), a));
@@ -473,7 +481,7 @@ fn cli() {
         "guide" => return print!("{}", include_str!("../docs/guide.md")),
         "" | "help" | "--help" | "-h" => return print!("{}", USAGE),
         "version" | "--version" | "-V" => return println!("sotto {}", env!("CARGO_PKG_VERSION")),
-        "run" | "build" | "check" | "test" | "audit" | "prove" | "emit" => {}
+        "run" | "build" | "check" | "test" | "audit" | "prove" | "diff" | "emit" => {}
         _ => die(format!("unknown command `{}`\n\n{}", cmd, USAGE)),
     }
     if args.is_empty() {
@@ -483,6 +491,12 @@ fn cli() {
     if cmd == "build" && args.first().map_or(false, |a| a == "-o") && args.len() == 2 {
         out = args.pop();
         args.clear();
+    }
+    if cmd == "diff" {
+        match &args[..] {
+            [new] => return diff::diff(&file, new, &opt),
+            _ => die("`sotto diff` needs two files: the old version of a program and the new one"),
+        }
     }
     if cmd != "run" && !args.is_empty() {
         die(format!("unexpected argument `{}`", args[0]));

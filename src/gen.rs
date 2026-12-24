@@ -210,7 +210,7 @@ pub struct Output {
     pub tests: Vec<(usize, String)>,
     pub uses: Vec<Use>,
     pub grants: Vec<Grant>,
-    /// Module, and an address in its text. Empty for a program without `Net`.
+    /// Module, and an address in its text.
     pub addresses: Vec<(String, String)>,
     pub checks: Vec<Check>,
 }
@@ -719,7 +719,7 @@ impl<'a> Gen<'a> {
         .unwrap();
         self.uses.sort_by_key(|u| (u.pos.file, u.pos.line, u.pos.col));
         self.checks.sort_by_key(|u| (u.pos.file, u.pos.line, u.pos.col));
-        let addresses = std::mem::take(&mut self.addresses).into_iter().filter(|_| caps.contains(&Cap::Net)).collect();
+        let addresses = std::mem::take(&mut self.addresses).into_iter().collect();
         Ok(Output {
             c,
             caps,

@@ -22,6 +22,7 @@ open a file or a connection, and neither can any module it imports. You can tell
 - **For the person running the agent.** `sotto run --allow Console,Files=./data,Net=api.example.com task.sot`
   refuses code that asks for more, and confines it to one directory and one host. `sotto audit` lists every place
   a program touches the outside world, and what each module is given: `net` in full, or only one host.
+  `sotto diff old/main.sot new/main.sot` shows first how that changed between two versions, then the definitions that changed.
 - **Reliable.** No null, no exceptions, no ignored errors. Overflow and bad indexes stop the
   program and say where. Tests live next to the code, with files, network and clock of their own.
 - **Secure.** Memory safe, with no `unsafe` and no calls into C.
@@ -153,7 +154,7 @@ Most of the rest were in helper functions that the contracts themselves rely on.
 
 ## Limits
 
-Version 0.6 is new and has had no outside security review. Do not rely on it alone to contain
+Version 0.7 is new and has had no outside security review. Do not rely on it alone to contain
 hostile code or to protect real keys.
 
 - No generics, closures, threads, HTTP server or package manager yet.
