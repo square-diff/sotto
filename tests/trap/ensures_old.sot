@@ -1,0 +1,11 @@
+// trap: this return breaks an `ensures`
+fn grow(xs: mut [int], n: int)
+  ensures xs.len() == old(xs).len() + n
+{
+  xs.push(1)
+}
+fn main(io: Console) {
+  var xs = [0]
+  grow(mut xs, 2)
+  io.print("{xs.len()}")
+}

@@ -1,0 +1,11 @@
+// error: only works in an `ensures`
+fn f(xs: mut [int])
+  requires old(xs).len() > 0
+{
+  xs.push(1)
+}
+fn main(io: Console) {
+  var xs = [1]
+  f(mut xs)
+  io.print("{xs.len()}")
+}

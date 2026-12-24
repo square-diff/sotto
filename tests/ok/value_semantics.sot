@@ -34,7 +34,8 @@ fn main(io: Console) {
   io.print("{snapshot[0][0]} {grid[0][0]}")
 
   var xs = [1, 2, 3]
-  for x in xs {
+  let start = xs
+  for x in start {
     xs.push(x * 10)
   }
   io.print("{xs.len()} {xs[3]} {xs[5]}")

@@ -1,4 +1,4 @@
-# Sotto language reference, version 0.1
+# Sotto language reference, version 0.2
 
 Sotto is a small, statically typed language that compiles to native code. It is meant for code
 that agents write and experienced developers review: the syntax is familiar, there is one way to
@@ -23,7 +23,7 @@ Its goals, and the mechanism behind each:
 - Identifiers: `[A-Za-z_][A-Za-z0-9_]*`. `_` alone discards a value.
 - Integers: `42`, `1_000`, `0xff`. Floats need digits on both sides of the dot: `1.5`, `2.0e-3`. Byte literals: `'a'` is the int 97.
 - Strings: `"..."` with escapes `\n \t \r \0 \\ \" \' \xHH`. A string may not contain a raw newline. `{expr}` interpolates; `{{` and `}}` are literal braces.
-- Keywords: `fn struct enum const use as test let var mut if else while for in match return break continue assert true false secret`.
+- Keywords: `fn struct enum const use as test let var mut if else while for in match return break continue assert true false secret requires ensures invariant prove`.
 
 ## 2. Types
 
@@ -95,7 +95,8 @@ assert cond               // always checked; a failed comparison prints both sid
 - Conditions must be `bool`, with no parentheses needed.
 - A name may not be declared twice in one block. Inner blocks may shadow.
 - Loop variables and match bindings cannot be changed.
-- `for` walks the collection as it was when the loop started.
+- `for` walks the collection as it was when the loop started. Pushing to that same collection inside the loop is an error.
+- A `var` that is changed but never read is an error: the change would be lost.
 - An expression can stand alone as a statement only if its type is `void`, or if it is `xs.pop()` or `m.remove(k)`. Use `let _ = f()` to discard a value on purpose.
 - A function with a return type must return on every path. That includes `void!`, which ends with `return ok()`.
 - In an assignment the right side is evaluated first, then the indexes in the target.
@@ -114,6 +115,29 @@ match res { ok(x) => { } err(msg) => { } }
 ```
 
 Works on enums, optionals and results. Each arm is a block or one statement. Arms are separated by newlines, and must cover every case or end with `_`. A payload variant must bind every field. For `void!`, write `ok => ...`.
+
+### Contracts
+
+```
+fn name(...) -> T
+  requires cond          // zero or more, checked where the function is called
+  ensures cond           // zero or more, checked at every return, `?` included
+{ ... }
+
+while cond invariant cond { ... }      // also on both forms of `for`, zero or more
+prove cond                             // must be proved by the compiler
+```
+
+- A contract is a `bool` expression. It sees the parameters; an `ensures` also sees `result`. In an `ensures`, `invariant` or `prove`, `old(x)` is the value of the `mut` parameter `x` before the call. An invariant sees what is declared outside the loop, and the counter of `for i in a..b`.
+- A contract cannot use a capability, a secret, `?`, `?? return`, or a function that has a `requires`. `main` cannot have a `requires`.
+- Each contract is either proved when compiling, and then left out of the program, or checked at run time. A broken one is a trap: a `requires` names the call, an `ensures` the `return`, an invariant the loop or `continue`.
+- An invariant holds before each round and when the loop condition ends the loop. `break` may leave with it broken.
+- `prove` never runs. If it cannot be proved, the program does not compile.
+- The prover also covers the built-in checks: index, slice, overflow, division by zero, shift, `byte`, negative length. Proved ones are left out. `sotto prove` lists the rest.
+- `all i in a..b: cond` is an expression of type `bool` and can be used anywhere. It stops at the first `i` for which `cond` is false. `cond` cannot contain `?`, `?? return`, `?? break` or `?? continue`. `all` is not a keyword.
+- A proved contract is not run, so a function it calls does not run either, even one that would have stopped the program.
+- The prover works on whole numbers, lengths and array elements, using linear arithmetic: sums, differences, and products and quotients with a constant. It treats a call to a function without capabilities or `mut` parameters as a fixed value for the same arguments, and knows its `ensures`. It guesses loop invariants that compare two numbers or lengths. It gives up after a fixed amount of work, never by the clock, so results do not vary between machines.
+- The prover is trusted: if it were wrong, a needed check could be missing. `--doubt` keeps every check and stops with `the prover was wrong` if a proved one fails.
 
 ## 5. Expressions
 
@@ -223,15 +247,16 @@ sotto run file.sot [args]
 sotto build file.sot [-o out]
 sotto check file.sot
 sotto test file.sot
+sotto prove file.sot      // which checks are proved, and which run
 sotto audit file.sot      // what the program can touch, and where
 sotto emit file.sot       // print the generated C
 sotto guide               // the language on one page
 ```
 
-Options go before the file. `--json` prints errors, test results and audits as one JSON object. `--allow Console,Files=dir` makes `run`, `build`, `check` and `audit` refuse a program whose `main` asks for any other capability; `Files=dir` also confines `Files` to that directory. Use it to run code you have not read.
+Options go before the file. `--json` prints errors, test results, proofs and audits as one JSON object. `--doubt`, for `run`, `build`, `test` and `emit`, keeps the proved checks too, and says `the prover was wrong` if one of them fails. `--allow Console,Files=dir` makes `run`, `build`, `check` and `audit` refuse a program whose `main` asks for any other capability; `Files=dir` also confines `Files` to that directory. Use it to run code you have not read.
 
 Compile errors look like `file:line:col: error: message` and exit with 1. Independent errors are all reported in one go.
 
-## 12. Not in 0.1
+## 12. Not in 0.2
 
 Generics, closures, methods on your own types, threads, networking, private module members, a package manager.

@@ -44,24 +44,80 @@ Tested on macOS (arm64) and Debian Linux (arm64, gcc 12).
 
 Seconds on an Apple M1, best of five runs including start-up (`bench/run.py`). Lower is better.
 
-| | C | Rust | **Sotto** | Node 26 | Python 3.9 |
-|---|---|---|---|---|---|
-| Recursive calls (fib 42) | 0.85 | 0.83 | **1.05** | 2.69 | 50.8 |
-| Prime sieve to 50 million | 0.25 | 0.26 | **0.27** | 0.40 | |
-| Matrix multiply, 600 x 600 | 0.04 | 0.17 | **0.39** | 0.44 | |
-| 5 million string-keyed map updates | | 0.39 | **0.49** | 0.58 | 2.0 |
-| Build and free binary trees | 0.28 | 0.30 | **0.39** | 0.28 | |
+| | C | Rust | Swift | **Sotto** | Java | Node 26 |
+|---|---|---|---|---|---|---|
+| Recursive calls (fib 42) | 0.83 | 0.83 | 1.05 | **1.06** | 0.77 | 2.70 |
+| Prime sieve to 50 million | 0.25 | 0.26 | 0.28 | **0.27** | 0.29 | 0.40 |
+| Matrix multiply, 600 x 600 | 0.04 | 0.17 | 0.37 | **0.38** | 0.15 | 0.43 |
+| 5 million string-keyed map updates | | 0.38 | 0.34 | **0.49** | 0.32 | 0.59 |
+| Build and free binary trees | 0.29 | 0.30 | 0.44 | **0.37** | 0.09 | 0.26 |
+| N-body simulation | 0.27 | 0.20 | 0.21 | **0.22** | 0.34 | 0.43 |
+| Binary search | 0.61 | 0.57 | 0.84 | **0.72** | 1.38 | 1.49 |
 
-Matrix multiply is the weak spot: checks on every write to a nested array stop the C compiler from
-using vector instructions. Python ran once.
+Moving the inner loop of the matrix multiply to a function with one `requires` brings it to 0.05
+(`bench/matmul2.sot`). The other languages were not tuned that way, so it is not in the table.
+
+## Which mistakes are caught
+
+What happens to the same mistake in each language, from `bench/bugs.py`. "Compile" means that it does
+not compile, "stops" that the program stops when it gets there, "silent" that it goes on.
+
+| | C | Rust | Swift | Java | Node | Python | **Sotto** |
+|---|---|---|---|---|---|---|---|
+| Integer overflow | silent | silent | stops | silent | silent | n/a | **stops** |
+| Index off by one | silent | stops | stops | stops | silent | stops | **stops** |
+| Missing value used | stops | compile | compile | stops | silent | stops | **compile** |
+| File error ignored | stops | compile | compile | compile | stops | stops | **compile** |
+| Forgotten enum case | silent | compile | compile | compile | silent | silent | **compile** |
+| Password written to a log | silent | silent | silent | silent | silent | silent | **compile** |
+| Secret compared with an early exit | silent | silent | silent | silent | silent | silent | **compile** |
+| Helper reads the environment uninvited | silent | silent | silent | silent | silent | silent | **compile** |
+| Changing a copy by accident | silent | compile | silent | n/a | n/a | n/a | **compile** |
+| Adding to a list while looping over it | silent | compile | silent | stops | n/a | n/a | **compile** |
+
+Default release settings; C warns about the forgotten case. The password and the secret are only protected if they are read with
+`env.secret`; read as plain text, Sotto is as silent as the others.
+
+## Contracts
+
+```
+fn add_scaled(out: mut [float], row: [float], x: float)
+  requires row.len() == out.len()
+{
+  for j in 0..out.len() { out[j] += x * row[j] }
+}
+```
+
+A function can say what it needs (`requires`) and what it promises (`ensures`), and a loop what stays
+true (`invariant`). The compiler proves what it can, and those checks cost nothing. The rest run, and
+stop the program when broken. The same prover removes overflow and index checks from code without any
+contracts. `sotto prove` lists the checks that are left.
+
+The idea comes from [Rattle](https://github.com/anthropics/rattle), with a different trade:
+
+| | Rattle | Sotto |
+|---|---|---|
+| Written in | a separate proof language | ordinary Sotto |
+| What the compiler cannot prove | needs a proof by hand; without one it is not checked at all | is checked at run time |
+| What can be proved | anything you can write a proof for | whole numbers, lengths and array elements |
+| The prover itself | see its own [threat model](https://github.com/anthropics/rattle) | trusted code, tested by fuzzing; not verified |
+
+So Rattle can prove far more, and Sotto asks for far less. Rattle's speed is not in the table above: it
+needs x86-64 Linux and hours of building, and was not measured.
+
+An agent that had read only `sotto guide` wrote six small programs with contracts. 235 of their 264
+checks are proved. Of 113 small breakages put into them, contracts caught 95 and the tests alone 85.
+Most of the rest were in helper functions that the contracts themselves rely on.
 
 ## Limits
 
-Version 0.1 is new and has had no outside security review. Do not rely on it alone to contain
+Version 0.2 is new and has had no outside security review. Do not rely on it alone to contain
 hostile code or to protect real keys.
 
 - No generics, closures, threads, networking or package manager yet.
 - The kernel sandbox behind the language rules works on macOS only.
+- A mistake in the prover would remove a check that was needed. Two such mistakes were found and fixed
+  while testing 0.2. `--doubt` keeps every check, for tests or for code that matters more than speed.
 - Constant-time code depends on the C compiler. The runtime hides secret values from the
   optimizer, but no tool has verified the machine code.
 - Secrets are wiped from the heap, not from registers or the stack.
@@ -71,6 +127,6 @@ hostile code or to protect real keys.
 - [Guide](docs/guide.md): the one page that `sotto guide` prints
 - [Reference](docs/spec.md)
 - [Examples](examples)
-- `tests/run.sh` runs the tests, `bench/run.py` the benchmarks, `release.sh` builds a release
+- `tests/run.sh` runs the tests, `tests/fuzz.py` attacks the prover, `bench/run.py` runs the benchmarks, `release.sh` builds a release
 
 MIT licensed.

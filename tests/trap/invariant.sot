@@ -1,0 +1,11 @@
+// trap: this breaks an `invariant` of the loop
+fn main(io: Console) {
+  let xs = [3, 1, -9, 4]
+  var sum = 0
+  for x in xs
+    invariant sum >= 0
+  {
+    sum += x
+  }
+  io.print("{sum}")
+}

@@ -71,7 +71,55 @@ test "secrets can be tested" (d: Declassify) { assert d.reveal(sha.hex("abc")).s
 - `==` compares whole values, arrays, maps, structs and enums included: `assert xs == [1, 2]`, `x == none`.
 - `s[i]` is a byte (`int`); compare with `'a'`. `byte(n)` makes a one-byte string.
 - `none`, `[]`, `[:]` and `err(...)` need a known type: `var xs: [int] = []`.
+- `for x in xs` goes over `xs` as it was, so pushing to `xs` inside is an error. A `var` that is changed but never read is an error too.
 - Comments are `//`. No semicolons needed. No recursion inside a struct except through an array, map or enum.
+
+## Contracts
+
+```
+fn partition(xs: mut [int], from: int, pivot: int) -> int    // small ones first; returns how far they go
+  requires 0 <= from && from <= xs.len()                     // the caller must keep this
+  ensures xs.len() == old(xs).len()                          // the function must keep these
+  ensures from <= result && result <= xs.len()
+  ensures all i in 0..from: xs[i] == old(xs)[i]
+  ensures all i in from..result: xs[i] < pivot
+  ensures all i in result..xs.len(): xs[i] >= pivot
+{
+  var at = from
+  for i in from..xs.len()
+    invariant xs.len() == old(xs).len()                      // true before every round
+    invariant from <= at && at <= i
+    invariant all j in 0..from: xs[j] == old(xs)[j]
+    invariant all j in from..at: xs[j] < pivot
+    invariant all j in at..i: xs[j] >= pivot
+  {
+    if xs[i] < pivot {
+      let t = xs[at]
+      xs[at] = xs[i]
+      xs[i] = t
+      at += 1
+    }
+  }
+  return at
+}
+```
+
+All of this is proved when compiling.
+
+- Write them in ordinary Sotto: any `bool` without capabilities, secrets, `?`, or calls to functions that have a `requires`.
+  Several lines of each are allowed. In an `ensures`, `result` is the return value and `old(x)` is a `mut` parameter before the call (also in an `invariant` or `prove`).
+- `all i in a..b: cond` is a `bool`: true for every `i` from `a` up to but not including `b`. It reaches as far right as it can, so
+  put it last or in parentheses. Say "sorted" as `all i in 0..xs.len(): all j in i..xs.len(): xs[i] <= xs[j]`. "If a then b" is `!a || b`.
+- What the compiler can prove costs nothing. The rest is checked at run time, at the cost of running it, and stops the program when broken.
+  So a proof is never required.
+- `prove x < n` is the exception: it must be proved, or the file does not compile. `assert x < n` checks at run time if need be, and
+  everything after it may rely on it. An `assert` or `requires` before a loop removes checks inside it: `requires row.len() == out.len()`.
+- `sotto prove f.sot` lists every check that is left to run time. The prover knows `+ -`, multiplying and dividing by constants, comparisons,
+  lengths, `min max abs`, and array elements at `i` or `i + 1` that are `int`, or structs with `int` fields. It guesses loop invariants that compare two
+  numbers or lengths; write the others, `all` included. A loop forgets everything about what it changes except its invariants. It does not know floats, text or products of variables.
+- Say what a function leaves alone as well as what it changes: callers know nothing about a `mut` argument but what `ensures` says.
+- A function that only contracts call needs a test of its own: when it is wrong, every contract that uses it is.
+- Write contracts directly on fields and elements. The prover does not look inside functions that a contract calls, only at their `ensures`.
 
 ## Built in
 
@@ -108,4 +156,4 @@ fn check(given: secret str, want: secret str, d: Declassify) -> bool {
 ## Commands
 
 `sotto check f.sot` (all errors at once), `sotto run f.sot args`, `sotto test f.sot`,
-`sotto build f.sot -o out`, `sotto audit f.sot`. Before the file: `--json`, `--allow Console,Files=dir`.
+`sotto build f.sot -o out`, `sotto prove f.sot`, `sotto audit f.sot`. Before the file: `--json`, `--allow Console,Files=dir`.

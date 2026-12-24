@@ -1,0 +1,27 @@
+// matmul with one contract: the check at the call replaces the ones in the loop.
+fn make(n: int, scale: float) -> [[float]] {
+  var m = [[0.0; n]; n]
+  for i in 0..n {
+    for j in 0..n { m[i][j] = scale * float(i - j) * float(i + j) }
+  }
+  return m
+}
+
+// out += x * row
+fn add_scaled(out: mut [float], row: [float], x: float)
+  requires row.len() == out.len()
+  ensures out.len() == old(out).len()
+{
+  for j in 0..out.len() { out[j] += x * row[j] }
+}
+
+fn main(io: Console) {
+  let n = 600
+  let a = make(n, 0.5)
+  let b = make(n, 0.25)
+  var c = [[0.0; n]; n]
+  for i in 0..n {
+    for k in 0..n { add_scaled(mut c[i], b[k], a[i][k]) }
+  }
+  io.print("{c[n / 2][n / 2]}")
+}

@@ -1,0 +1,12 @@
+// error: a contract cannot call `at`
+fn at(xs: [int], i: int) -> int
+  requires 0 <= i && i < xs.len()
+{
+  return xs[i]
+}
+fn f(xs: [int]) -> int
+  ensures at(xs, 0) == result
+{
+  return xs[0]
+}
+fn main(io: Console) { io.print("{f([1])}") }

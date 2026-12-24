@@ -1,0 +1,9 @@
+// error: `p` is changed but never read
+struct P { n: int }
+fn main(io: Console) {
+  var ps = [P(n: 1)]
+  var p = ps[0]
+  p.n = 5
+  ps.push(P(n: 2))
+  io.print("{ps[0].n}")
+}

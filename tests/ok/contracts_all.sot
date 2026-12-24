@@ -1,0 +1,73 @@
+fn find(xs: [int], key: int) -> int
+  ensures result == -1 || 0 <= result && result < xs.len() && xs[result] == key
+  ensures result >= 0 || all i in 0..xs.len(): xs[i] != key
+{
+  for i in 0..xs.len()
+    invariant all j in 0..i: xs[j] != key
+  {
+    if xs[i] == key { return i }
+  }
+  return -1
+}
+
+fn lower(xs: [int], key: int) -> int
+  requires all i in 0..xs.len(): all j in i..xs.len(): xs[i] <= xs[j]
+  ensures 0 <= result && result <= xs.len()
+  ensures all i in 0..result: xs[i] < key
+  ensures all i in result..xs.len(): xs[i] >= key
+{
+  var lo = 0
+  var hi = xs.len()
+  while lo < hi
+    invariant 0 <= lo && lo <= hi && hi <= xs.len()
+    invariant all i in 0..lo: xs[i] < key
+    invariant all i in hi..xs.len(): xs[i] >= key
+  {
+    let mid = lo + (hi - lo) / 2
+    if xs[mid] < key { lo = mid + 1 } else { hi = mid }
+  }
+  return lo
+}
+
+fn fill(xs: mut [int], v: int)
+  ensures xs.len() == old(xs).len()
+  ensures all i in 0..xs.len(): xs[i] == v
+{
+  for i in 0..xs.len()
+    invariant xs.len() == old(xs).len()
+    invariant all j in 0..i: xs[j] == v
+  {
+    xs[i] = v
+  }
+}
+
+fn partition(xs: mut [int], pivot: int) -> int
+  ensures xs.len() == old(xs).len()
+  ensures 0 <= result && result <= xs.len()
+  ensures all i in 0..result: xs[i] < pivot
+  ensures all i in result..xs.len(): xs[i] >= pivot
+{
+  var at = 0
+  for i in 0..xs.len()
+    invariant xs.len() == old(xs).len()
+    invariant 0 <= at && at <= i
+    invariant all j in 0..at: xs[j] < pivot
+    invariant all j in at..i: xs[j] >= pivot
+  {
+    if xs[i] < pivot {
+      let t = xs[at]
+      xs[at] = xs[i]
+      xs[i] = t
+      at += 1
+    }
+  }
+  return at
+}
+
+fn main(io: Console) {
+  var xs = [5, 1, 4, 2, 9]
+  let n = partition(mut xs, 4)
+  io.print("{n} {xs[0]} {find(xs, 9)} {find(xs, 7)} {lower([1, 2, 2, 5], 2)}")
+  fill(mut xs, 3)
+  if xs.len() > 2 { prove xs[2] == 3 }
+}

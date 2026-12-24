@@ -1,0 +1,23 @@
+fn find(xs: [int], key: int) -> int {
+  var lo = 0
+  var hi = xs.len()
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    if xs[mid] < key { lo = mid + 1 } else { hi = mid }
+  }
+  if lo < xs.len() && xs[lo] == key { return lo }
+  return -1
+}
+
+fn main(io: Console) {
+  let n = 1_000_000
+  var xs = [0; n]
+  for i in 0..n { xs[i] = i * 3 }
+  var x = 1
+  var hits = 0
+  for i in 0..10_000_000 {
+    x = (x * 1103515245 + 12345) % 2147483648
+    if find(xs, x % 3_000_000) >= 0 { hits += 1 }
+  }
+  io.print(str(hits))
+}

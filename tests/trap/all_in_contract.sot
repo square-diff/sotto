@@ -1,0 +1,7 @@
+// trap: this call breaks a `requires` of `first`
+fn first(xs: [int]) -> int
+  requires xs.len() > 0 && all i in 1..xs.len(): xs[i - 1] <= xs[i]
+{
+  return xs[0]
+}
+fn main(io: Console) { io.print("{first([1, 3, 2])}") }

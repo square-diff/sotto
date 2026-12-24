@@ -1,0 +1,126 @@
+// Everything written with `prove` here must stay provable.
+struct Lexer { text: str, at: int }
+
+fn find(xs: [int], key: int) -> int
+  ensures result >= -1 && result < xs.len()
+  ensures result == -1 || xs[result] == key
+{
+  var lo = 0
+  var hi = xs.len()
+  while lo < hi
+    invariant 0 <= lo && lo <= hi && hi <= xs.len()
+  {
+    let mid = lo + (hi - lo) / 2
+    if xs[mid] < key { lo = mid + 1 } else { hi = mid }
+  }
+  if lo < xs.len() && xs[lo] == key { return lo }
+  return -1
+}
+
+fn swap(xs: mut [int], i: int, j: int)
+  requires 0 <= i && i < xs.len()
+  requires 0 <= j && j < xs.len()
+  ensures xs.len() == old(xs).len()
+  ensures xs[i] == old(xs)[j] && xs[j] == old(xs)[i]
+{
+  let t = xs[i]
+  xs[i] = xs[j]
+  xs[j] = t
+}
+
+fn clamp(x: int, lo: int, hi: int) -> int
+  requires lo <= hi
+  ensures lo <= result && result <= hi
+{
+  return max(lo, min(x, hi))
+}
+
+fn is_sorted(xs: [int]) -> bool {
+  for i in 1..xs.len() {
+    if xs[i - 1] > xs[i] { return false }
+  }
+  return true
+}
+
+// Proved nowhere, so it is checked at run time.
+fn sorted(xs: [int]) -> [int]
+  ensures is_sorted(result) && result.len() == xs.len()
+{
+  var out = xs
+  out.sort()
+  return out
+}
+
+fn first(xs: [int]) -> int
+  requires is_sorted(xs) && xs.len() > 0
+{
+  return xs[0]
+}
+
+fn skip_spaces(l: mut Lexer)
+  requires 0 <= l.at && l.at <= l.text.len()
+  ensures old(l).at <= l.at && l.at <= l.text.len()
+{
+  while l.at < l.text.len() && l.text[l.at] == 32 { l.at += 1 }
+}
+
+fn half(n: int) -> int? {
+  if n % 2 != 0 { return none }
+  return some(n / 2)
+}
+
+fn main(io: Console) {
+  let xs = [2, 3, 5, 7, 11]
+  let i = find(xs, 7)
+  if i >= 0 {
+    prove i < 5
+    prove xs[i] == 7
+  }
+  io.print("{i} {find(xs, 4)}")
+
+  var ys = [1, 2, 3]
+  swap(mut ys, 0, 2)
+  prove ys[0] == 3 && ys[2] == 1
+  io.print("{ys[0]} {ys[1]} {ys[2]}")
+
+  let c = clamp(400, 0, 255)
+  io.print(byte(65 + clamp(c, 0, 9)))
+
+  let s = sorted([3, 1, 2])
+  io.print("{first(s)}")
+
+  var l = Lexer(text: "   x", at: 0)
+  skip_spaces(mut l)
+  prove 0 <= l.at && l.at <= l.text.len()
+  io.print("{l.at}")
+
+  var squares: [int] = []
+  for n in 0..10
+    invariant squares.len() == n
+  {
+    squares.push(n * n)
+  }
+  prove squares.len() == 10
+  io.print("{squares[9]}")
+
+  var evens = 0
+  var total = 0
+  for n in 0..10 {
+    let h = half(n) ?? continue
+    evens += 1
+    total += h
+    prove evens >= 1
+  }
+  prove evens >= 0
+  io.print("{evens} {total}")
+
+  var at = -1
+  for k in 0..xs.len() {
+    if xs[k] > 4 {
+      at = k
+      break
+    }
+  }
+  prove at < xs.len()
+  io.print("{at}")
+}

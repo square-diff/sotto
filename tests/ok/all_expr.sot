@@ -1,0 +1,13 @@
+// `all` as a plain expression, and as a name.
+fn main(io: Console) {
+  let xs = [1, 2, 3]
+  let all = 5
+  let pos = all i in 0..xs.len(): xs[i] > 0
+  let none_big = (all i in 0..3: xs[i] < 3) || xs.len() > 5
+  let rows = [[1, 2], [3], []]
+  io.print("{pos} {none_big} {all i in 5..2: false} {all}")
+  // Stops at the first failure, so the bad index is never reached.
+  io.print("{all i in 0..9: xs[i] < 2}")
+  if all r in 0..rows.len(): all c in 0..rows[r].len(): rows[r][c] > 0 { io.print("positive") }
+  assert !(all i in 0..xs.len(): xs[i] == 1)
+}

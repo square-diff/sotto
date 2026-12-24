@@ -1,0 +1,10 @@
+// trap: index out of range
+// `xs` changes only on the path that leaves.
+fn f(o: int?, io: Console) -> int? {
+  var xs = [1, 2, 3]
+  let zs = [10, 20, 30]
+  let v = o ?? return xs.pop()
+  io.print("{zs[xs.len()]}")
+  return some(v)
+}
+fn main(io: Console) { let _ = f(some(7), io) }

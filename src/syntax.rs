@@ -38,7 +38,7 @@ enum Part {
 
 const KEYWORDS: &[&str] = &[
     "fn", "struct", "enum", "const", "use", "as", "test", "let", "var", "mut", "if", "else", "while", "for", "in",
-    "match", "return", "break", "continue", "assert", "true", "false", "secret",
+    "match", "return", "break", "continue", "assert", "true", "false", "secret", "requires", "ensures", "invariant", "prove",
 ];
 // Longest first, so that a prefix never wins.
 const PUNCT: &[&str] = &[
@@ -324,6 +324,8 @@ pub enum Ex {
     Map(Vec<(E, E)>),
     Try(Box<E>),
     Else(Box<E>, Box<E>),
+    /// `all i in a..b: cond`
+    All(String, Box<E>, Box<E>, Box<E>),
     /// `return`, `break`, `continue` or `panic` on the right of `??`.
     Diverge(Box<St>),
 }
@@ -348,14 +350,16 @@ pub enum Sk {
     Assign { place: E, op: Option<&'static str>, e: E },
     Expr(E),
     If(E, Block, Option<Block>),
-    While(E, Block),
-    Range(String, E, E, Block),
-    For(String, Option<String>, E, Block),
+    /// The second part of each loop is its invariants.
+    While(E, Vec<E>, Block),
+    Range(String, E, E, Vec<E>, Block),
+    For(String, Option<String>, E, Vec<E>, Block),
     Match(E, Vec<Arm>),
     Return(Option<E>),
     Break,
     Continue,
     Assert(E),
+    Prove(E),
 }
 
 #[derive(Clone, Debug)]
@@ -380,7 +384,7 @@ pub enum Item {
     Const { name: String, e: E },
     Struct { name: String, fields: Vec<(String, TyEx)> },
     Enum { name: String, variants: Vec<(String, Vec<TyEx>)> },
-    Fn { name: String, params: Vec<Param>, ret: Option<TyEx>, body: Block, is_test: bool },
+    Fn { name: String, params: Vec<Param>, ret: Option<TyEx>, requires: Vec<E>, ensures: Vec<E>, body: Block, is_test: bool },
 }
 
 // ---------------------------------------------------------------- parser
@@ -544,17 +548,45 @@ impl Parser {
             self.want("(")?;
             let params = self.list(")", |p| p.param())?;
             let ret = if self.eat("->") { Some(self.ty()?) } else { None };
-            return Ok(Item::Fn { name, params, ret, body: self.block()?, is_test: false });
+            let (mut requires, mut ensures) = (vec![], vec![]);
+            loop {
+                requires.extend(self.clauses("requires")?);
+                if !self.clause_ahead("ensures") {
+                    break;
+                }
+                ensures.extend(self.clauses("ensures")?);
+            }
+            return Ok(Item::Fn { name, params, ret, requires, ensures, body: self.block()?, is_test: false });
         }
         if self.eat("test") {
             let name = self.plain_string()?;
             let params = if self.eat("(") { self.list(")", |p| p.param())? } else { vec![] };
-            return Ok(Item::Fn { name, params, ret: None, body: self.block()?, is_test: true });
+            let (requires, ensures) = (vec![], vec![]);
+            return Ok(Item::Fn { name, params, ret: None, requires, ensures, body: self.block()?, is_test: true });
         }
         fail(
             self.pos(),
             format!("expected `fn`, `struct`, `enum`, `const`, `use` or `test`, found {}", describe(self.peek())),
         )
+    }
+
+    /// Whether `word` comes next, on this line or a later one.
+    fn clause_ahead(&self, word: &str) -> bool {
+        let next = self.t[self.i..].iter().find(|t| t.0 != T::Newline);
+        matches!(next, Some((T::P(p), _)) if *p == word)
+    }
+    /// Any number of contracts, then the `{` of the body, which may be on a line of its own.
+    fn clauses(&mut self, word: &str) -> R<Vec<E>> {
+        let mut out = vec![];
+        while self.clause_ahead(word) {
+            self.newlines();
+            self.next();
+            out.push(self.expr()?);
+        }
+        if !out.is_empty() && self.clause_ahead("{") {
+            self.newlines();
+        }
+        Ok(out)
     }
 
     fn plain_string(&mut self) -> R<String> {
@@ -642,7 +674,7 @@ impl Parser {
             return self.if_statement();
         } else if self.eat("while") {
             let c = self.expr()?;
-            Sk::While(c, self.block()?)
+            Sk::While(c, self.clauses("invariant")?, self.block()?)
         } else if self.eat("for") {
             let a = self.name()?;
             let b = if self.eat(",") { Some(self.name()?) } else { None };
@@ -650,9 +682,9 @@ impl Parser {
             let e = self.expr()?;
             if b.is_none() && self.eat("..") {
                 let end = self.expr()?;
-                Sk::Range(a, e, end, self.block()?)
+                Sk::Range(a, e, end, self.clauses("invariant")?, self.block()?)
             } else {
-                Sk::For(a, b, e, self.block()?)
+                Sk::For(a, b, e, self.clauses("invariant")?, self.block()?)
             }
         } else if self.eat("match") {
             let e = self.expr()?;
@@ -677,6 +709,8 @@ impl Parser {
             Sk::Match(e, arms)
         } else if self.eat("assert") {
             Sk::Assert(self.expr()?)
+        } else if self.eat("prove") {
+            Sk::Prove(self.expr()?)
         } else if let Some(k) = self.jump()? {
             k
         } else {
@@ -859,6 +893,16 @@ impl Parser {
             T::Float(f) => Ex::Float(f),
             T::P("true") => Ex::Bool(true),
             T::P("false") => Ex::Bool(false),
+            // `all` is an ordinary name anywhere else.
+            T::Id(s) if s == "all" && matches!((self.peek(), self.t.get(self.i + 1)), (T::Id(_), Some((T::P("in"), _)))) => {
+                let name = self.name()?;
+                self.next();
+                let a = self.expr()?;
+                self.want("..")?;
+                let b = self.expr()?;
+                self.want(":")?;
+                Ex::All(name, Box::new(a), Box::new(b), Box::new(self.expr()?))
+            }
             T::Id(s) => Ex::Var(s),
             T::P("(") => {
                 let e = self.expr()?;

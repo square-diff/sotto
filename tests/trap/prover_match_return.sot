@@ -1,0 +1,19 @@
+// trap: index out of range
+fn take(xs: mut [int]) -> int { return xs.pop() ?? 0 }
+fn f(o: int?, k: bool, io: Console) -> int {
+  var xs = [1, 2, 3]
+  let zs = [10, 20, 30]
+  match o {
+    some(v) => { if v < 0 && k { return take(mut xs) } }
+    none => return take(mut xs)
+  }
+  let r: int! = if_neg(o ?? return take(mut xs))
+  let n = r ?? return take(mut xs)
+  io.print("{zs[xs.len()]} {n}")
+  return 0
+}
+fn if_neg(x: int) -> int! {
+  if x < 0 { return err("negative") }
+  return ok(x)
+}
+fn main(io: Console) { let _ = f(some(7), true, io) }

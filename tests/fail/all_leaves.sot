@@ -1,0 +1,6 @@
+// error: `all` cannot be left early
+fn f(xs: [int?]) -> int? {
+  if all i in 0..xs.len(): xs[i]? > 0 { return some(1) }
+  return none
+}
+fn main(io: Console) { io.print("{f([]) == none}") }

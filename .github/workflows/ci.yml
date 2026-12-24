@@ -11,6 +11,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo build --release --locked
+      - run: cargo test --release --locked
       - run: tests/run.sh
+      - run: DOUBT=1 tests/run.sh
+      - run: python3 tests/fuzz.py 0 12
       - run: SAN=1 tests/run.sh tests/ok/*.sot
         if: runner.os == 'macOS'

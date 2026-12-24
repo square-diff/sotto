@@ -4,6 +4,7 @@
 //! listed in a scope and released when that scope ends, unless `take` moves it out.
 //! A borrowed op points into something that outlives the statement.
 
+use crate::prove::{self, Cond, Kind, Lin, Prover, Range, State, INT};
 use crate::syntax::*;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
@@ -75,6 +76,9 @@ struct FnDef {
     params: Vec<(String, bool, Ty)>,
     ret: Ty,
     pos: Pos,
+    module: usize,
+    requires: Vec<E>,
+    ensures: Vec<E>,
 }
 
 #[derive(Clone)]
@@ -83,9 +87,11 @@ struct Local {
     c: String,
     ty: Ty,
     mutable: bool,
+    /// What it holds at this point, for the prover.
+    v: Lin,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Scope {
     vars: Vec<Local>,
     owned: Vec<(String, Ty)>,
@@ -100,6 +106,43 @@ struct Op {
     owned: bool,
     /// Rooted in something that cannot be reassigned while a block runs.
     stable: bool,
+    /// Its value, for the prover. `None` is always safe: nothing is known.
+    v: Option<Lin>,
+}
+
+/// A loop being generated, and what the prover knows of it.
+struct Loop {
+    /// Scopes outside the loop: the ones whose variables live on after it.
+    depth: usize,
+    mark: usize,
+    exits: Vec<State>,
+    index: Option<Index>,
+    invariants: Vec<E>,
+    /// Guessed invariants, and whether each still holds after every round so far.
+    guesses: Vec<(Guess, bool)>,
+}
+/// The hidden or named counter of a `for` loop.
+#[derive(Clone)]
+struct Index {
+    name: Option<String>,
+    c: String,
+    v: Lin,
+}
+/// `a + gap <= b`
+type Guess = (Slot, Slot, i128);
+#[derive(Clone, PartialEq)]
+enum Slot {
+    Fixed(Lin),
+    Index,
+    /// A number, or the length of an array or string: a local, or a field of one.
+    Local(usize, usize, Option<usize>),
+}
+
+/// A check that the compiler looked at, and whether it was proved.
+pub struct Check {
+    pub pos: Pos,
+    pub what: String,
+    pub proved: bool,
 }
 
 enum Space {
@@ -113,6 +156,7 @@ pub struct Output {
     pub caps: Vec<Cap>,
     pub tests: Vec<String>,
     pub uses: Vec<(Pos, String)>,
+    pub checks: Vec<Check>,
 }
 
 pub struct Gen<'a> {
@@ -140,6 +184,28 @@ pub struct Gen<'a> {
     in_test: bool,
     mut_ok: bool,
     decl: Option<Local>,
+    // For the prover.
+    p: Prover,
+    /// Keep checks that were proved, and say so if one fails.
+    doubt: bool,
+    checks: Vec<Check>,
+    loops: Vec<Loop>,
+    /// Trial runs of a loop body: nothing is proved, reported or kept.
+    trial: usize,
+    trials_left: usize,
+    /// Inside a `requires`, `ensures`, `invariant` or `prove`.
+    contract: usize,
+    /// Whether everything in the contract being looked at can run without a trap.
+    safe: bool,
+    /// Whether `old(x)` was needed at run time.
+    needs_old: bool,
+    keep_old: bool,
+    /// Arrays that a surrounding loop already made its own.
+    unique: Vec<String>,
+    /// The function being generated, how many parameters it names, and their values at the start.
+    current: usize,
+    shown: usize,
+    old: Vec<Local>,
 }
 
 const MAX_STRUCT: u64 = 64 * 1024;
@@ -202,7 +268,7 @@ fn closest<'b>(name: &str, all: impl Iterator<Item = &'b str>) -> String {
 }
 
 /// `files_dir` confines the `Files` given to `main`.
-pub fn generate(mods: &[Module], testing: bool, files_dir: Option<&str>) -> Result<Output, Vec<Error>> {
+pub fn generate(mods: &[Module], testing: bool, doubt: bool, files_dir: Option<&str>) -> Result<Output, Vec<Error>> {
     let mut g = Gen {
         mods,
         names: vec![],
@@ -226,6 +292,20 @@ pub fn generate(mods: &[Module], testing: bool, files_dir: Option<&str>) -> Resu
         in_test: false,
         mut_ok: false,
         decl: None,
+        p: Prover::default(),
+        doubt,
+        checks: vec![],
+        loops: vec![],
+        trial: 0,
+        trials_left: 0,
+        contract: 0,
+        safe: true,
+        needs_old: false,
+        keep_old: true,
+        unique: vec![],
+        current: 0,
+        shown: 0,
+        old: vec![],
     };
     g.program(testing, files_dir).map_err(|e| {
         g.errors.extend(e);
@@ -262,8 +342,9 @@ impl<'a> Gen<'a> {
                         self.enums.push(EnumDef { name: name.clone(), variants: vec![] });
                         (name, Sym::Enum(self.enums.len() - 1))
                     }
-                    Item::Fn { name, is_test, .. } => {
-                        self.fns.push(FnDef { name: name.clone(), params: vec![], ret: Void, pos: *pos });
+                    Item::Fn { name, is_test, requires, ensures, .. } => {
+                        let (module, requires, ensures) = (self.names.len(), requires.clone(), ensures.clone());
+                        self.fns.push(FnDef { name: name.clone(), params: vec![], ret: Void, pos: *pos, module, requires, ensures });
                         if *is_test {
                             continue;
                         }
@@ -368,7 +449,17 @@ impl<'a> Gen<'a> {
             for (pos, item) in &m.items {
                 if let Item::Fn { name, body, is_test, .. } = item {
                     self.in_test = *is_test;
-                    let head = self.function(fi, body, *pos);
+                    self.keep_old = true;
+                    self.needs_old = false;
+                    let before = (self.uses.len(), self.checks.len(), self.errors.len());
+                    let mut head = self.function(fi, body, *pos);
+                    if !self.needs_old && self.errors.len() == before.2 && !self.old.is_empty() {
+                        // Every `old` was proved away, so do not copy the old values at all.
+                        self.keep_old = false;
+                        self.uses.truncate(before.0);
+                        self.checks.truncate(before.1);
+                        head = self.function(fi, body, *pos);
+                    }
                     if *is_test && mi == 0 {
                         tests.push((name.clone(), fi));
                     }
@@ -389,6 +480,9 @@ impl<'a> Gen<'a> {
             }
         } else if let Some(Sym::Fn(f)) = self.names[0].get("main").cloned() {
             let pos = self.fns[f].pos;
+            if let Some(at) = self.fns[f].requires.first().map(|e| e.pos) {
+                self.report(at, "nothing calls `main`, so nothing can keep its `requires`");
+            }
             let mut args = vec![];
             let files = files_dir.map_or("files_root()".to_string(), |d| format!("files_in({})", c_string(d.as_bytes())));
             for (_, is_mut, t) in self.fns[f].params.clone() {
@@ -450,13 +544,20 @@ impl<'a> Gen<'a> {
         )
         .unwrap();
         self.uses.sort_by_key(|u| (u.0.file, u.0.line, u.0.col));
-        Ok(Output { c, caps, tests: tests.into_iter().map(|t| t.0).collect(), uses: std::mem::take(&mut self.uses) })
+        self.checks.sort_by_key(|u| (u.pos.file, u.pos.line, u.pos.col));
+        Ok(Output {
+            c,
+            caps,
+            tests: tests.into_iter().map(|t| t.0).collect(),
+            uses: std::mem::take(&mut self.uses),
+            checks: std::mem::take(&mut self.checks),
+        })
     }
 
     fn report(&mut self, pos: Pos, msg: impl Into<String>) {
         let msg = msg.into();
         // An empty message marks fallout from an error that was already reported.
-        if !msg.is_empty() {
+        if !msg.is_empty() && !self.errors.iter().any(|e| e.pos == pos && e.msg == msg) {
             self.errors.push(Error { pos, msg });
         }
     }
@@ -929,14 +1030,15 @@ impl<'a> Gen<'a> {
         if owned {
             self.scopes.last_mut().unwrap().owned.push((c.clone(), ty.clone()));
         }
-        Op { c, ty, owned, stable: true }
+        Op { c, ty, owned, stable: true, v: None }
     }
     fn own(&mut self, op: Op) -> Op {
         if op.owned || !self.counted(&op.ty) {
             return op;
         }
         let r = self.retain(&op.ty, &op.c);
-        self.made(op.ty, &r)
+        let v = op.v;
+        Op { v, ..self.made(op.ty, &r) }
     }
     /// Moves an owned value out, so that no scope releases it. Returns its C text.
     fn take(&mut self, op: &Op) -> String {
@@ -986,12 +1088,559 @@ impl<'a> Gen<'a> {
         self.put(format!("if (UNLIKELY({})) trap({}, {});", cond, at, c_string(why.as_bytes())));
     }
 
+    // ------------------------------------------------------------ what the prover knows
+
+    fn range(t: &Ty) -> Range {
+        match t {
+            Int => INT,
+            Bool => prove::BIT,
+            _ => None,
+        }
+    }
+    fn kind(&self, t: &Ty) -> Kind {
+        let fields = match t {
+            Struct(i) => {
+                let all = self.structs[*i].fields.iter().enumerate();
+                all.filter(|(_, f)| matches!(f.1, Int | Bool)).map(|(n, f)| (n, Self::range(&f.1))).collect()
+            }
+            _ => vec![],
+        };
+        Kind { range: Self::range(t), fields }
+    }
+    /// That two values are equal. Exact for numbers and what is made of them, otherwise a fact of its own.
+    fn equal_values(&mut self, a: &Lin, b: &Lin, t: &Ty) -> Cond {
+        match t {
+            Int => self.p.eq(a, b),
+            Bool => {
+                let (x, y) = (self.p.truth(a), self.p.truth(b));
+                Cond::Or(vec![Cond::And(vec![x.clone(), y.clone()]), Cond::And(vec![x.not(), y.not()])])
+            }
+            Struct(i) if self.structs[*i].fields.iter().all(|f| matches!(f.1, Int | Bool | Str)) => {
+                let fields: Vec<Ty> = self.structs[*i].fields.iter().map(|f| f.1.clone()).collect();
+                let mut all = vec![];
+                for (n, t) in fields.iter().enumerate() {
+                    let (x, y) = (self.p.field(a, n, Self::range(t)), self.p.field(b, n, Self::range(t)));
+                    all.push(self.equal_values(&x, &y, t));
+                }
+                Cond::And(all)
+            }
+            Opt(t) if matches!(**t, Int | Bool | Str | Struct(_)) => {
+                let (x, y) = (self.p.has(a), self.p.has(b));
+                let (x, y) = (self.p.truth(&x), self.p.truth(&y));
+                let (p, q) = (self.p.inside(a, Self::range(t)), self.p.inside(b, Self::range(t)));
+                let same = self.equal_values(&p, &q, t);
+                Cond::Or(vec![Cond::And(vec![x.not(), y.not()]), Cond::And(vec![x, y, same])])
+            }
+            Arr(i) if matches!(**i, Int | Bool) => {
+                let max = self.max_len(t);
+                let (m, n) = (self.p.len(a, max), self.p.len(b, max));
+                let kind = self.kind(i);
+                Cond::And(vec![self.p.eq(&m, &n), self.p.same_items(a, b, n, &kind)])
+            }
+            Str | Arr(_) => {
+                let max = self.max_len(t);
+                self.p.same(a, b, Some(max))
+            }
+            _ => self.p.same(a, b, None),
+        }
+    }
+    /// No address space holds more than 2^56 bytes. Elements of an empty struct take none.
+    fn max_len(&mut self, t: &Ty) -> i128 {
+        match t {
+            Arr(t) => match **t {
+                Struct(i) if self.fact(i).size == 0 => i64::MAX as i128,
+                _ => 1 << 56,
+            },
+            _ => 1 << 56,
+        }
+    }
+    fn val(&mut self, op: &Op) -> Lin {
+        match &op.v {
+            Some(v) => v.clone(),
+            None => self.p.fresh(Self::range(&op.ty)),
+        }
+    }
+    fn len(&mut self, op: &Op) -> Lin {
+        let v = self.val(op);
+        let max = self.max_len(&op.ty);
+        self.p.len(&v, max)
+    }
+    fn truth(&mut self, op: &Op) -> Cond {
+        let v = self.val(op);
+        self.p.truth(&v)
+    }
+    /// Emits a check, unless `goal` is proved. Either way it is true from here on.
+    fn check(&mut self, goal: Cond, fails: &str, pos: Pos, why: &str) -> bool {
+        if self.trial > 0 {
+            self.p.assume(goal);
+            return false;
+        }
+        let proved = self.p.prove(&goal);
+        if self.contract > 0 {
+            self.safe &= proved;
+        } else {
+            self.checks.push(Check { pos, what: why.into(), proved });
+        }
+        if !proved {
+            self.trap_if(fails, pos, why);
+        } else if self.doubt {
+            self.trap_if(fails, pos, &format!("the prover was wrong: {}", why));
+        }
+        self.p.assume(goal);
+        proved
+    }
+    fn in_range(&mut self, i: &Op, xs: &Op) -> Cond {
+        let (i, n) = (self.val(i), self.len(xs));
+        Cond::And(vec![self.p.le(&Lin::default(), &i), self.p.lt(&i, &n)])
+    }
+    fn fits(&mut self, v: &Lin) -> Cond {
+        let (lo, hi) = INT.unwrap();
+        Cond::And(vec![self.p.le(&Lin::int(lo), v), self.p.le(v, &Lin::int(hi))])
+    }
+
+    fn values(&self, depth: usize) -> Vec<Lin> {
+        self.scopes[..depth].iter().flat_map(|s| s.vars.iter().map(|v| v.v.clone())).collect()
+    }
+    fn set_values(&mut self, depth: usize, all: &[Lin]) {
+        for (l, v) in self.scopes[..depth].iter_mut().flat_map(|s| s.vars.iter_mut()).zip(all) {
+            l.v = v.clone();
+        }
+    }
+    /// What is known on this path since `mark`; the path is over.
+    fn state(&mut self, depth: usize, mark: usize) -> State {
+        (self.values(depth), self.p.facts.split_off(mark))
+    }
+    /// Continues from several paths that meet here. None at all means this point is never reached.
+    fn join(&mut self, depth: usize, mut paths: Vec<State>) {
+        if paths.len() < 2 {
+            match paths.pop() {
+                Some((values, facts)) => {
+                    self.set_values(depth, &values);
+                    self.p.facts.extend(facts);
+                }
+                None => self.p.facts.push(prove::NEVER),
+            }
+            return;
+        }
+        let types: Vec<Ty> = self.scopes[..depth].iter().flat_map(|s| s.vars.iter().map(|v| v.ty.clone())).collect();
+        let mut merged = paths[0].0.clone();
+        let mut ways = vec![vec![]; paths.len()];
+        for (i, t) in types.iter().enumerate() {
+            if paths.iter().all(|p| p.0[i] == paths[0].0[i]) {
+                continue;
+            }
+            let v = self.p.fresh(Self::range(t));
+            for (way, path) in ways.iter_mut().zip(&paths) {
+                let old = &path.0[i];
+                self.link(&v, old, t, way);
+                if let Struct(s) = t {
+                    let fields: Vec<Ty> = self.structs[*s].fields.iter().map(|f| f.1.clone()).collect();
+                    for (n, t) in fields.iter().enumerate() {
+                        let (a, b) = (self.p.field(&v, n, Self::range(t)), self.p.field(old, n, Self::range(t)));
+                        self.link(&a, &b, t, way);
+                    }
+                }
+            }
+            merged[i] = v;
+        }
+        if ways.iter().any(|w| !w.is_empty()) {
+            for (way, path) in ways.iter_mut().zip(paths) {
+                // Older facts are dropped when there are many: knowing less is safe.
+                let skip = path.1.len().saturating_sub(48);
+                way.extend(path.1.into_iter().skip(skip));
+            }
+            self.p.assume(Cond::Or(ways.into_iter().map(Cond::And).collect()));
+        }
+        self.set_values(depth, &merged);
+    }
+
+    /// What follows for numbers and lengths when `a` and `b` are the same value.
+    fn link(&mut self, a: &Lin, b: &Lin, t: &Ty, out: &mut Vec<Cond>) {
+        match t {
+            Int | Bool => out.push(self.p.eq(a, b)),
+            Str | Arr(_) => {
+                let max = self.max_len(t);
+                let (m, n) = (self.p.len(a, max), self.p.len(b, max));
+                out.push(self.p.eq(&m, &n));
+                if let Arr(t) = t {
+                    let kind = self.kind(t);
+                    if kind.range.is_some() || !kind.fields.is_empty() {
+                        out.push(self.p.same_items(a, b, n, &kind));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Runs `f` and then forgets everything it generated.
+    fn dry<X>(&mut self, f: impl FnOnce(&mut Self) -> X) -> X {
+        let (body, errors, uses, checks, facts) =
+            (self.body.len(), self.errors.len(), self.uses.len(), self.checks.len(), self.p.facts.clone());
+        let (scopes, decl, unique, old) = (self.scopes.clone(), self.decl.take(), self.unique.clone(), self.needs_old);
+        let loops = self.loops.len();
+        let x = f(self);
+        self.body.truncate(body);
+        self.errors.truncate(errors);
+        self.uses.truncate(uses);
+        self.checks.truncate(checks);
+        self.loops.truncate(loops);
+        self.p.facts = facts;
+        self.scopes = scopes;
+        self.decl = decl;
+        self.unique = unique;
+        self.needs_old = old;
+        x
+    }
+
+    /// Proves a contract or emits a check of it. Either way it is true from here on.
+    fn clause(&mut self, e: &E, at: Pos, why: &str) -> R<()> {
+        self.contract += 1;
+        let r = self.clause_inner(e, at, why);
+        self.contract -= 1;
+        r
+    }
+    fn clause_inner(&mut self, e: &E, at: Pos, why: &str) -> R<()> {
+        let (goal, proved) = self.meaning(e)?;
+        if self.trial == 0 {
+            if self.contract == 1 {
+                let what = format!("{}, from {}:{}", why, self.mods[e.pos.file].file, e.pos.line);
+                self.checks.push(Check { pos: at, what, proved });
+            }
+            if !proved || self.doubt {
+                self.needs_old |= mentions(e, "old");
+                self.open();
+                let mark = self.p.facts.len();
+                let (c, _) = self.condition(e, "a contract")?;
+                let doubt = if proved { "the prover was wrong: " } else { "" };
+                let why = format!("{}{}, from {}:{}", doubt, why, self.mods[e.pos.file].file, e.pos.line);
+                self.trap_if(&format!("!{}", c), at, &why);
+                self.p.facts.truncate(mark);
+                self.close(false);
+            }
+        }
+        self.p.assume(goal);
+        Ok(())
+    }
+    /// What a contract says, and whether that is proved here. Generates nothing.
+    fn meaning(&mut self, e: &E) -> R<(Cond, bool)> {
+        self.contract += 1;
+        let outer = std::mem::replace(&mut self.safe, true);
+        let r = self.dry(|g| {
+            let (_, c) = g.condition(e, "a contract")?;
+            let proved = g.trial == 0 && g.safe && g.p.prove(&c);
+            Ok((c, proved))
+        });
+        self.safe = outer;
+        self.contract -= 1;
+        r
+    }
+    /// Runs `f` where only `vars` can be seen, as a contract of function `fi` sees them.
+    fn beside<X>(&mut self, fi: usize, vars: Vec<Local>, f: impl FnOnce(&mut Self) -> X) -> X {
+        let module = std::mem::replace(&mut self.module, self.fns[fi].module);
+        let scopes = std::mem::replace(&mut self.scopes, vec![Scope { vars, ..Scope::default() }]);
+        let old = std::mem::take(&mut self.old);
+        let x = f(self);
+        self.old = old;
+        self.scopes = scopes;
+        self.module = module;
+        x
+    }
+    /// The `ensures` of the function being generated, where it returns `result`.
+    fn ensure(&mut self, result: Option<Op>, at: Pos) -> R<()> {
+        let fi = self.current;
+        if self.fns[fi].ensures.is_empty() {
+            return Ok(());
+        }
+        let mut vars = self.scopes[0].vars[..self.shown].to_vec();
+        vars.extend(self.old.iter().cloned());
+        if let Some(op) = result {
+            let v = self.val(&op);
+            vars.push(Local { name: "result".into(), c: op.c, ty: op.ty, mutable: false, v });
+        }
+        for e in self.fns[fi].ensures.clone() {
+            self.beside(fi, vars.clone(), |g| g.clause(&e, at, "this return breaks an `ensures`"))?;
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ loops
+
+    fn slot(&mut self, s: &Slot, index: Option<&Lin>) -> Option<Lin> {
+        Some(match s {
+            Slot::Fixed(v) => v.clone(),
+            Slot::Index => index?.clone(),
+            Slot::Local(i, j, f) => {
+                let l = &self.scopes[*i].vars[*j];
+                let (mut v, mut t) = (l.v.clone(), l.ty.clone());
+                if let (Some(f), Struct(s)) = (f, &t) {
+                    let ft = self.structs[*s].fields[*f].1.clone();
+                    v = self.p.field(&v, *f, Self::range(&ft));
+                    t = ft;
+                }
+                match t {
+                    Int => v,
+                    Str | Arr(_) => {
+                        let max = self.max_len(&t);
+                        self.p.len(&v, max)
+                    }
+                    _ => return None,
+                }
+            }
+        })
+    }
+    fn guess(&mut self, g: &Guess, index: Option<&Lin>) -> Option<Cond> {
+        let (a, b) = (self.slot(&g.0, index)?, self.slot(&g.1, index)?);
+        let a = self.p.plus(&a, &Lin::int(g.2));
+        Some(self.p.le(&a, &b))
+    }
+    /// Comparisons between numbers and lengths in a loop that are true when it starts.
+    fn guesses(&mut self, changed: &HashSet<String>, seen: &HashSet<String>, index: Option<&Lin>) -> Vec<(Guess, bool)> {
+        let (mut moving, mut still) = (vec![], vec![Slot::Fixed(Lin::default())]);
+        if index.is_some() {
+            moving.push(Slot::Index);
+        }
+        for i in (0..self.scopes.len()).rev() {
+            for j in 0..self.scopes[i].vars.len() {
+                let l = &self.scopes[i].vars[j];
+                if !seen.contains(&l.name) {
+                    continue;
+                }
+                let is_num = |t: &Ty| matches!(t, Int | Str | Arr(_));
+                let out = if changed.contains(&l.name) { &mut moving } else { &mut still };
+                match &l.ty {
+                    t if is_num(t) => out.push(Slot::Local(i, j, None)),
+                    Struct(s) => {
+                        let fields = self.structs[*s].fields.iter().enumerate();
+                        out.extend(fields.filter(|(_, f)| is_num(&f.1)).map(|(f, _)| Slot::Local(i, j, Some(f))));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // shortcut: only the nearest few are compared, raise when real programs need more.
+        moving.truncate(8);
+        still.truncate(8);
+        let mut pairs = vec![];
+        for a in &moving {
+            if let Some(start) = self.slot(a, index) {
+                pairs.push((a.clone(), Slot::Fixed(start.clone())));
+                pairs.push((Slot::Fixed(start), a.clone()));
+            }
+            for b in moving.iter().filter(|b| *b != a) {
+                pairs.push((a.clone(), b.clone()));
+            }
+            for b in &still {
+                pairs.push((a.clone(), b.clone()));
+                pairs.push((b.clone(), a.clone()));
+            }
+        }
+        let mut out = vec![];
+        for (a, b) in pairs {
+            for gap in [0, 1] {
+                let g = (a.clone(), b.clone(), gap);
+                match self.guess(&g, index) {
+                    Some(c) if self.p.prove(&c) => out.push((g, true)),
+                    _ => break,
+                }
+            }
+        }
+        out
+    }
+
+    /// Generates a loop. `run` writes it once, from a state that stands for the start of any round:
+    /// it must call `next_round` where the body ends, and `leave` where the loop does.
+    fn looping(
+        &mut self,
+        all: &[Node],
+        index: Option<Index>,
+        invariants: &[E],
+        run: &dyn Fn(&mut Self, Option<&Lin>) -> R<bool>,
+    ) -> R<bool> {
+        let depth = self.scopes.len();
+        let mut changed = HashSet::new();
+        let mut seen = HashSet::new();
+        for n in all {
+            walk(n, &mut |n| {
+                changed.extend(changes(n));
+                if let Node::E(E { k: Ex::Var(v), .. }) = n {
+                    seen.insert(v.clone());
+                }
+            });
+        }
+        if let Some(x) = &index {
+            self.invariants(invariants, Some(x.clone()), depth, invariants.first().map_or(Pos::default(), |e| e.pos))?;
+        } else if let Some(e) = invariants.first() {
+            self.invariants(invariants, None, depth, e.pos)?;
+        }
+        let owned = self.hoist(all, &changed);
+        let start = index.as_ref().map(|x| x.v.clone());
+        let mut guesses = vec![];
+        if self.trials_left > 0 && !self.p.exhausted() && self.contract == 0 {
+            guesses = self.guesses(&changed, &seen, start.as_ref());
+        }
+        // Drop guesses that a round can break, until the rest carry each other.
+        while !guesses.is_empty() {
+            if self.trials_left == 0 || self.p.exhausted() {
+                guesses.clear();
+                break;
+            }
+            let n = guesses.len();
+            self.trial += 1;
+            guesses = self.dry(|g| g.round(&changed, &index, invariants, guesses, run)).1;
+            self.trial -= 1;
+            guesses.retain(|g| g.1);
+            if guesses.len() == n {
+                break;
+            }
+        }
+        let r = self.round(&changed, &index, invariants, guesses, run).0;
+        self.unique.truncate(self.unique.len() - owned);
+        r
+    }
+
+    /// Arrays that the loop only indexes are made its own once, not at every write.
+    fn hoist(&mut self, all: &[Node], changed: &HashSet<String>) -> usize {
+        let mut names: Vec<&String> = changed.iter().collect();
+        names.sort();
+        let mut n = 0;
+        for name in names {
+            let (c, ty) = match self.local(name) {
+                Some(l) if l.mutable && matches!(l.ty, Arr(_)) && !self.unique.contains(name) => (l.c.clone(), l.ty.clone()),
+                _ => continue,
+            };
+            let (mut uses, mut indexed, mut hidden) = (0, 0, false);
+            for x in all {
+                walk(x, &mut |x| match x {
+                    Node::E(E { k, .. }) => match k {
+                        Ex::Var(v) if v == name => uses += 1,
+                        Ex::Index(b, _) | Ex::Slice(b, ..) if is_var(b, name) => indexed += 1,
+                        Ex::Call(f, _) => {
+                            if let Ex::Field(b, m) = &f.k {
+                                indexed += (m == "len" && is_var(b, name)) as i32;
+                            }
+                        }
+                        _ => {}
+                    },
+                    Node::S(s) => hidden |= declares(s, name),
+                });
+            }
+            if uses == indexed && !hidden {
+                self.put(format!("{0} = {1}_unique({0});", c, self.id(&ty)));
+                self.unique.push(name.clone());
+                n += 1;
+            }
+        }
+        n
+    }
+
+    fn round(
+        &mut self,
+        changed: &HashSet<String>,
+        index: &Option<Index>,
+        invariants: &[E],
+        guesses: Vec<(Guess, bool)>,
+        run: &dyn Fn(&mut Self, Option<&Lin>) -> R<bool>,
+    ) -> (R<bool>, Vec<(Guess, bool)>) {
+        let depth = self.scopes.len();
+        for i in 0..depth {
+            for j in 0..self.scopes[i].vars.len() {
+                let l = &self.scopes[i].vars[j];
+                if changed.contains(&l.name) {
+                    let v = self.p.fresh(Self::range(&l.ty));
+                    self.scopes[i].vars[j].v = v;
+                }
+            }
+        }
+        let index = index.clone().map(|x| {
+            let v = self.p.fresh(INT);
+            let c = self.p.le(&x.v, &v);
+            self.p.assume(c);
+            Index { v, ..x }
+        });
+        let v = index.as_ref().map(|x| x.v.clone());
+        for (g, _) in &guesses {
+            if let Some(c) = self.guess(g, v.as_ref()) {
+                self.p.assume(c);
+            }
+        }
+        let vars: Vec<Local> = index.iter().filter_map(Self::index_local).collect();
+        for e in invariants {
+            self.scopes.push(Scope { vars: vars.clone(), ..Scope::default() });
+            let r = self.meaning(e);
+            self.scopes.pop();
+            match r {
+                Ok((c, _)) => self.p.assume(c),
+                Err(e) => return (Err(e), guesses),
+            }
+        }
+        let mark = self.p.facts.len();
+        self.loops.push(Loop { depth, mark, exits: vec![], index, invariants: invariants.to_vec(), guesses });
+        let r = run(self, v.as_ref());
+        let l = self.loops.pop().unwrap();
+        if r.is_ok() {
+            self.p.facts.truncate(mark);
+            self.join(depth, l.exits);
+        }
+        (r, l.guesses)
+    }
+    fn index_local(x: &Index) -> Option<Local> {
+        let name = x.name.clone()?;
+        Some(Local { name, c: x.c.clone(), ty: Int, mutable: false, v: x.v.clone() })
+    }
+
+    /// The loop ends here, on this path.
+    fn leave(&mut self) {
+        if let Some(l) = self.loops.last() {
+            let (depth, mark) = (l.depth, l.mark);
+            let exit = (self.values(depth), self.p.facts[mark..].to_vec());
+            self.loops.last_mut().unwrap().exits.push(exit);
+        }
+        self.p.facts.push(prove::NEVER);
+    }
+
+    /// Another round starts here, on this path: whatever was assumed of a round must hold.
+    fn next_round(&mut self, pos: Pos) -> R<()> {
+        let l = match self.loops.last_mut() {
+            Some(l) => l,
+            None => return Ok(()),
+        };
+        let (depth, invariants, mut guesses) = (l.depth, l.invariants.clone(), std::mem::take(&mut l.guesses));
+        let next = l.index.clone().map(|x| Index { c: format!("({} + 1)", x.c), ..x });
+        let next = next.map(|x| Index { v: self.p.plus(&x.v, &Lin::int(1)), ..x });
+        if self.trial > 0 {
+            for (g, ok) in guesses.iter_mut().filter(|g| g.1) {
+                let c = self.guess(g, next.as_ref().map(|x| &x.v));
+                *ok = c.map_or(false, |c| self.p.prove(&c));
+            }
+        }
+        self.loops.last_mut().unwrap().guesses = guesses;
+        self.invariants(&invariants, next, depth, pos)
+    }
+    /// Invariants see the variables outside the loop, and its counter.
+    fn invariants(&mut self, all: &[E], index: Option<Index>, depth: usize, pos: Pos) -> R<()> {
+        if all.is_empty() {
+            return Ok(());
+        }
+        let inner = self.scopes.split_off(depth);
+        let vars = index.iter().filter_map(Self::index_local).collect();
+        self.scopes.push(Scope { vars, ..Scope::default() });
+        let r = all.iter().try_for_each(|e| self.clause(e, pos, "this breaks an `invariant` of the loop"));
+        self.scopes.truncate(depth);
+        self.scopes.extend(inner);
+        r
+    }
+
     // ------------------------------------------------------------ functions and statements
 
     fn function(&mut self, fi: usize, body: &Block, pos: Pos) -> String {
         self.body = String::new();
         self.scopes = vec![Scope::default()];
         self.ret = self.fns[fi].ret.clone();
+        self.p = Prover::default();
+        self.current = fi;
+        self.trials_left = 20_000;
+        self.old.clear();
         let mut head = vec![];
         for (n, is_mut, t) in self.fns[fi].params.clone() {
             let c = self.fresh();
@@ -999,20 +1648,97 @@ impl<'a> Gen<'a> {
             head.push(format!("{} {}{}", ct, if is_mut { "*" } else { "" }, c));
             if n != "_" {
                 let c = if is_mut { format!("(*{})", c) } else { c };
-                self.scopes[0].vars.push(Local { name: n, c, ty: t, mutable: is_mut });
+                let v = self.p.fresh(Self::range(&t));
+                self.scopes[0].vars.push(Local { name: n, c, ty: t, mutable: is_mut, v });
             }
         }
+        self.shown = self.scopes[0].vars.len();
+        if let Err(e) = self.promises(fi, body) {
+            self.report(e.pos, e.msg);
+        }
+        self.lost_changes(body);
         let ended = self.statements(body);
         if !ended && self.ret != Void {
             let msg = format!("`{}` must return `{}` on every path", self.fns[fi].name, self.show(&self.ret));
             self.report(pos, msg);
         }
         if !ended {
+            if self.ret == Void {
+                if let Err(e) = self.ensure(None, pos) {
+                    self.report(e.pos, e.msg);
+                }
+            }
             self.drops(0, None);
         }
         let ret = self.ret.clone();
         let head = if head.is_empty() { "void".to_string() } else { head.join(", ") };
         format!("static {} f{}({})", self.ctype(&ret), fi, head)
+    }
+
+    /// Finds variables that are changed but never read: often a copy that was meant to be written back.
+    fn lost_changes(&mut self, body: &Block) {
+        let (mut vars, mut reads, mut writes) = (vec![], HashMap::new(), HashMap::new());
+        for s in body {
+            walk(&Node::S(s), &mut |n| match n {
+                Node::S(St { k: Sk::Let { mutable: true, name, .. }, .. }) => vars.push(name),
+                Node::S(St { k: Sk::Assign { place, .. }, pos }) => {
+                    if let Some(n) = root(place) {
+                        writes.insert(n, *pos);
+                    }
+                }
+                Node::E(E { k: Ex::Call(f, _), pos }) => {
+                    if let Ex::Field(b, m) = &f.k {
+                        if let (Some(n), "push" | "sort") = (root(b), &m[..]) {
+                            writes.insert(n, *pos);
+                            // Every place is walked as an expression too, which counts one read.
+                            *reads.entry(n).or_insert(0) -= 1;
+                        }
+                    }
+                }
+                Node::E(E { k: Ex::Var(n), .. }) => *reads.entry(&n[..]).or_insert(0) += 1,
+                _ => {}
+            });
+            walk(&Node::S(s), &mut |n| {
+                if let Node::S(St { k: Sk::Assign { place, .. }, .. }) = n {
+                    if let Some(n) = root(place) {
+                        *reads.entry(n).or_insert(0) -= 1;
+                    }
+                }
+            });
+        }
+        for name in vars {
+            if let (Some(pos), Some(0)) = (writes.get(&name[..]), reads.get(&name[..])) {
+                self.report(*pos, format!(
+                    "`{0}` is changed but never read, so this has no effect; if `{0}` is a copy of an element, store it back, like `xs[i] = {0}`", name
+                ));
+            }
+        }
+    }
+
+    /// Checks the contracts of a function, and assumes what its callers must keep.
+    fn promises(&mut self, fi: usize, body: &Block) -> R<()> {
+        let (requires, ensures) = (self.fns[fi].requires.clone(), self.fns[fi].ensures.clone());
+        if let (Some(e), Some(l)) = (ensures.first(), self.scopes[0].vars.iter().find(|l| l.name == "result")) {
+            return fail(e.pos, format!("rename the parameter `{}`: in an `ensures`, `result` is what the function returns", l.name));
+        }
+        for e in &requires {
+            let (c, _) = self.meaning(e)?;
+            self.p.assume(c);
+        }
+        let mut old = ensures.iter().any(|e| mentions(e, "old"));
+        body.iter().for_each(|s| walk(&Node::S(s), &mut |n| old |= matches!(n, Node::E(e) if is_var(e, "old"))));
+        if old {
+            for l in self.scopes[0].vars.clone().into_iter().filter(|l| l.mutable) {
+                let c = if self.keep_old {
+                    let kept = if self.counted(&l.ty) { self.retain(&l.ty, &l.c) } else { l.c.clone() };
+                    self.made(l.ty.clone(), &kept).c
+                } else {
+                    String::new()
+                };
+                self.old.push(Local { name: format!("old {}", l.name), c, mutable: false, ..l });
+            }
+        }
+        Ok(())
     }
 
     /// Runs statements in the current scope. True when the end cannot be reached.
@@ -1033,6 +1759,9 @@ impl<'a> Gen<'a> {
     }
 
     fn statement(&mut self, s: &St) -> bool {
+        if self.trial > 0 {
+            self.trials_left = self.trials_left.saturating_sub(1);
+        }
         let (start, depth) = (self.body.len(), self.scopes.len());
         self.open();
         let ended = match self.statement_inner(s) {
@@ -1046,10 +1775,10 @@ impl<'a> Gen<'a> {
                 if let Sk::Let { mutable, name, ty, .. } = &s.k {
                     // Declare it anyway, so later uses do not produce more errors.
                     let ty = ty.as_ref().and_then(|t| self.ty(t).ok()).unwrap_or(Bad);
-                    self.decl = Some(Local { name: name.clone(), c: "bad".into(), ty, mutable: *mutable });
+                    self.decl = Some(Local { name: name.clone(), c: "bad".into(), ty, mutable: *mutable, v: Lin::default() });
                 }
                 // Only a statement that could have ended the path hides a missing return.
-                !matches!(s.k, Sk::Let { .. } | Sk::Assign { .. } | Sk::Assert(_))
+                !matches!(s.k, Sk::Let { .. } | Sk::Assign { .. } | Sk::Assert(_) | Sk::Prove(_))
             }
         };
         if let Some(l) = self.decl.take() {
@@ -1073,7 +1802,7 @@ impl<'a> Gen<'a> {
     }
 
     /// Evaluates a condition into a C bool, releasing its temporaries at once.
-    fn condition(&mut self, e: &E, what: &str) -> R<String> {
+    fn condition(&mut self, e: &E, what: &str) -> R<(String, Cond)> {
         let c = self.fresh();
         self.put(format!("bool {};", c));
         self.open();
@@ -1087,7 +1816,8 @@ impl<'a> Gen<'a> {
         }
         self.put(format!("{} = {};", c, op.c));
         self.close(false);
-        Ok(c)
+        let truth = self.truth(&op);
+        Ok((c, truth))
     }
 
     fn mutating(&mut self, e: &E, want: Option<&Ty>) -> R<Op> {
@@ -1116,9 +1846,10 @@ impl<'a> Gen<'a> {
                 }
                 let c = self.fresh();
                 let ty = op.ty.clone();
-                let v = self.give(op);
-                self.put(format!("{} = {};", c, v));
-                self.decl = Some(Local { name: name.clone(), c, ty, mutable: *mutable });
+                let v = self.val(&op);
+                let from = self.give(op);
+                self.put(format!("{} = {};", c, from));
+                self.decl = Some(Local { name: name.clone(), c, ty, mutable: *mutable, v });
             }
             Sk::Assign { place, op, e } => self.assign(place, *op, e)?,
             Sk::Expr(e) => {
@@ -1134,48 +1865,121 @@ impl<'a> Gen<'a> {
                 return Ok(matches!(&e.k, Ex::Call(f, _) if matches!(&f.k, Ex::Var(n) if n == "panic")));
             }
             Sk::If(c, a, b) => {
-                let c = self.condition(c, "`if`")?;
+                let (c, truth) = self.condition(c, "`if`")?;
+                let (depth, mark) = (self.scopes.len(), self.p.facts.len());
+                let before = self.values(depth);
+                let mut paths = vec![];
                 self.put(format!("if ({})", c));
+                self.p.assume(truth.clone());
                 let (a, _) = self.block(a, false);
+                if !a {
+                    paths.push(self.state(depth, mark));
+                }
+                self.p.facts.truncate(mark);
+                self.set_values(depth, &before);
+                self.p.assume(truth.not());
+                let mut ended = false;
                 if let Some(b) = b {
                     self.put("else");
-                    let (b, _) = self.block(b, false);
-                    return Ok(a && b);
+                    ended = self.block(b, false).0;
                 }
+                if !ended {
+                    paths.push(self.state(depth, mark));
+                }
+                self.p.facts.truncate(mark);
+                self.join(depth, paths);
+                return Ok(a && ended);
             }
-            Sk::While(c, b) => {
-                self.put("while (1)");
-                self.open();
-                self.scopes.last_mut().unwrap().is_loop = true;
+            Sk::While(c, invariants, b) => {
+                let mut all = vec![Node::E(c)];
+                all.extend(b.iter().map(Node::S));
+                all.extend(invariants.iter().map(Node::E));
                 let forever = matches!(c.k, Ex::Bool(true));
-                let c = self.condition(c, "`while`")?;
-                self.put(format!("if (!{}) break;", c));
-                let ended = self.statements(b);
-                let broken = self.close(ended).broken;
-                return Ok(forever && !broken);
+                return self.looping(&all, None, invariants, &|g, _| {
+                    g.put("while (1)");
+                    g.open();
+                    g.scopes.last_mut().unwrap().is_loop = true;
+                    let (c, truth) = g.condition(c, "`while`")?;
+                    g.put(format!("if (!{}) break;", c));
+                    if !forever {
+                        let mark = g.p.facts.len();
+                        g.p.assume(truth.not());
+                        let depth = g.loops.last().unwrap().depth;
+                        let exit = (g.values(depth), g.p.facts[g.loops.last().unwrap().mark..].to_vec());
+                        g.loops.last_mut().unwrap().exits.push(exit);
+                        g.p.facts.truncate(mark);
+                    }
+                    g.p.assume(truth);
+                    let ended = g.statements(b);
+                    if !ended {
+                        g.next_round(s.pos)?;
+                    }
+                    let broken = g.close(ended).broken;
+                    Ok(forever && !broken)
+                });
             }
-            Sk::Range(v, a, b, body) => {
+            Sk::Range(v, a, b, invariants, body) => {
                 let a = self.expect(a, &Int)?;
+                let av = self.val(&a);
                 let a = self.temp(&Int, &a.c);
                 let b = self.expect(b, &Int)?;
+                let bv = self.val(&b);
                 let b = self.temp(&Int, &b.c);
                 let i = self.fresh();
-                self.put(format!("for (i64 {0} = {1}; {0} < {2}; {0}++)", i, a, b));
-                self.loop_body(&[(v, i, Int)], body, s.pos);
+                let mut all: Vec<Node> = body.iter().map(Node::S).collect();
+                all.extend(invariants.iter().map(Node::E));
+                self.put(format!("i64 {} = {};", i, a));
+                let index = Index { name: Some(v.clone()), c: i.clone(), v: av.clone() };
+                return self.looping(&all, Some(index), invariants, &|g, x| {
+                    g.put(format!("for (; {0} < {1}; {0}++)", i, b));
+                    g.count_to(x, &av, &bv);
+                    g.loop_body(&[(v, i.clone(), Int, x.cloned())], body, s.pos)?;
+                    Ok(false)
+                });
             }
-            Sk::For(v, v2, e, body) => {
+            Sk::For(v, v2, e, invariants, body) => {
                 let op = self.expr(e, None)?;
+                if let (Some(n), Some(Arr(_))) = (root(e), self.peek_type(e)) {
+                    let mut grows = None;
+                    body.iter().for_each(|s| walk(&Node::S(s), &mut |x| if let Node::E(E { pos, k: Ex::Call(f, _) }) = x {
+                        if matches!(&f.k, Ex::Field(b, m) if m == "push" && same_place(b, e)) {
+                            grows = Some(*pos);
+                        }
+                    }));
+                    if let Some(pos) = grows {
+                        return fail(pos, format!(
+                            "this loop goes over `{}` as it was at the start, so it would miss what is pushed here; use `while` with an index", n
+                        ));
+                    }
+                }
                 let op = if op.stable { op } else { self.own(op) };
                 let i = self.fresh();
+                let mut all: Vec<Node> = body.iter().map(Node::S).collect();
+                all.extend(invariants.iter().map(Node::E));
+                self.put(format!("i64 {} = 0;", i));
                 match (op.ty.clone(), v2) {
                     (Arr(t), None) => {
-                        self.put(format!("for (i64 {0} = 0; {0} < {1}->len; {0}++)", i, op.c));
-                        self.loop_body(&[(v, format!("{}->d[{}]", op.c, i), *t)], body, s.pos);
+                        let (xs, n) = (self.val(&op), self.len(&op));
+                        let index = Index { name: None, c: i.clone(), v: Lin::default() };
+                        return self.looping(&all, Some(index), invariants, &|g, x| {
+                            g.put(format!("for (; {0} < {1}->len; {0}++)", i, op.c));
+                            g.count_to(x, &Lin::default(), &n);
+                            let item = x.map(|x| g.p.elem(&xs, x, &g.kind(&t)));
+                            g.loop_body(&[(v, format!("{}->d[{}]", op.c, i), (*t).clone(), item)], body, s.pos)?;
+                            Ok(false)
+                        });
                     }
                     (Map(k, t), Some(v2)) => {
-                        self.put(format!("for (i64 {0} = 0; {0} < {1}->used; {0}++) if ({1}->e[{0}].live)", i, op.c));
-                        let at = format!("{}->e[{}]", op.c, i);
-                        self.loop_body(&[(v, at.clone() + ".k", *k), (v2, at + ".v", *t)], body, s.pos);
+                        return self.looping(&all, None, invariants, &|g, _| {
+                            g.put(format!("for (; {0} < {1}->used; {0}++) if ({1}->e[{0}].live)", i, op.c));
+                            let l = g.loops.last().unwrap();
+                            let exit = (g.values(l.depth), vec![]);
+                            g.loops.last_mut().unwrap().exits.push(exit);
+                            let at = format!("{}->e[{}]", op.c, i);
+                            let vars = [(v, at.clone() + ".k", (*k).clone(), None), (v2, at + ".v", (*t).clone(), None)];
+                            g.loop_body(&vars, body, s.pos)?;
+                            Ok(false)
+                        });
                     }
                     (Map(..), None) => return fail(e.pos, "a map needs two names: `for k, v in m`"),
                     (Arr(_), Some(_)) => return fail(e.pos, "an array needs one name; for the index use `for i in 0..xs.len()`"),
@@ -1187,8 +1991,10 @@ impl<'a> Gen<'a> {
                 if self.ret != Void {
                     return fail(s.pos, format!("expected a `{}` to return", self.show(&self.ret)));
                 }
+                self.ensure(None, s.pos)?;
                 self.drops(0, None);
                 self.put("return;");
+                self.p.facts.push(prove::NEVER);
                 return Ok(true);
             }
             Sk::Return(Some(e)) => {
@@ -1200,10 +2006,13 @@ impl<'a> Gen<'a> {
                 let op = self.coerce(op, &ret, e.pos)?;
                 // Returning a local hands it over instead of copying and releasing it.
                 let local = self.scopes.iter().any(|s| s.owned.iter().any(|o| o.0 == op.c));
+                let known = self.val(&op);
                 let v = if local { op.c } else { self.give(op) };
                 let r = self.temp(&ret, &v);
+                self.ensure(Some(Op { c: r.clone(), ty: ret, owned: false, stable: true, v: Some(known) }), s.pos)?;
                 self.drops(0, Some(&v));
                 self.put(format!("return {};", r));
+                self.p.facts.push(prove::NEVER);
                 return Ok(true);
             }
             Sk::Break | Sk::Continue => {
@@ -1211,12 +2020,16 @@ impl<'a> Gen<'a> {
                     Some(i) => i,
                     None => return fail(s.pos, "`break` and `continue` only work inside a loop"),
                 };
-                self.drops(i, None);
                 if matches!(s.k, Sk::Break) {
+                    self.drops(i, None);
                     self.scopes[i].broken = true;
                     self.put("break;");
+                    self.leave();
                 } else {
+                    self.next_round(s.pos)?;
+                    self.drops(i, None);
                     self.put("continue;");
+                    self.p.facts.push(prove::NEVER);
                 }
                 return Ok(true);
             }
@@ -1227,13 +2040,20 @@ impl<'a> Gen<'a> {
                 if r.ty != Bool {
                     return fail(*pos, "a secret cannot decide `assert`; reveal it with `Declassify`");
                 }
+                let goal = self.truth(&r);
+                let proved = self.trial == 0 && self.p.prove(&goal);
+                self.checks.push(Check { pos: s.pos, what: "assertion failed".into(), proved });
+                self.p.assume(goal);
+                if proved && !self.doubt {
+                    return Ok(false);
+                }
                 self.put(format!("if (UNLIKELY(!{})) {{", r.c));
                 self.scopes.push(Scope::default());
                 let at = self.at(s.pos);
                 // Say what the two sides were, when they have a text form.
                 if [&x.ty, &y.ty].iter().all(|t| matches!(t, Int | Float | Bool | Str)) {
                     let (x, y) = (self.text(x, a.pos)?, self.text(y, b.pos)?);
-                    let (head, op) = (self.literal(b"assertion failed: "), self.literal(format!(" {} ", op).as_bytes()));
+                    let (head, op) = (self.literal(if proved { b"the prover was wrong: " } else { b"assertion failed: " }), self.literal(format!(" {} ", op).as_bytes()));
                     self.put(format!("trap_str({}, str_join(4, (Str *[]){{ {}, {}, {}, {} }}));", at, head, x.c, op, y.c));
                 } else {
                     self.put(format!("trap({}, \"assertion failed\");", at));
@@ -1241,15 +2061,34 @@ impl<'a> Gen<'a> {
                 self.close(true);
             }
             Sk::Assert(e) => {
-                let c = self.condition(e, "`assert`")?;
-                self.trap_if(&format!("!{}", c), s.pos, "assertion failed");
+                let (c, truth) = self.condition(e, "`assert`")?;
+                self.check(truth, &format!("!{}", c), s.pos, "assertion failed");
+            }
+            Sk::Prove(e) => {
+                let (truth, proved) = self.meaning(e)?;
+                if self.trial == 0 {
+                    if !proved {
+                        return fail(e.pos, "cannot prove this from the `requires`, conditions and `invariant`s before it; use `assert` to check it at run time");
+                    }
+                    self.contract += 1;
+                    self.checks.push(Check { pos: s.pos, what: "prove".into(), proved });
+                    self.contract -= 1;
+                    if self.doubt {
+                        self.needs_old |= mentions(e, "old");
+                        self.contract += 1;
+                        let (c, _) = self.condition(e, "`prove`")?;
+                        self.contract -= 1;
+                        self.trap_if(&format!("!{}", c), s.pos, "the prover was wrong: prove");
+                    }
+                }
+                self.p.assume(truth);
             }
         }
         Ok(false)
     }
 
-    fn bind(&mut self, vars: &[(&String, String, Ty)], pos: Pos) {
-        for (n, c, t) in vars {
+    fn bind(&mut self, vars: &[(&String, String, Ty, Option<Lin>)], pos: Pos) {
+        for (n, c, t, v) in vars {
             if *n == "_" {
                 continue;
             }
@@ -1258,22 +2097,46 @@ impl<'a> Gen<'a> {
                 self.report(pos, format!("`{}` is already declared in this block", n));
             }
             let c = self.temp(t, c);
-            let l = Local { name: n.to_string(), c, ty: t.clone(), mutable: false };
+            let v = v.clone().unwrap_or_else(|| self.p.fresh(Self::range(t)));
+            let l = Local { name: n.to_string(), c, ty: t.clone(), mutable: false, v };
             self.scopes.last_mut().unwrap().vars.push(l);
         }
     }
 
-    fn loop_body(&mut self, vars: &[(&String, String, Ty)], body: &Block, pos: Pos) {
+    fn loop_body(&mut self, vars: &[(&String, String, Ty, Option<Lin>)], body: &Block, pos: Pos) -> R<()> {
         self.open();
         self.scopes.last_mut().unwrap().is_loop = true;
         self.bind(vars, pos);
         let ended = self.statements(body);
+        if !ended {
+            self.next_round(pos)?;
+        }
         self.close(ended);
+        Ok(())
+    }
+
+    /// The start of a round that counts `x` from `a` up to `b`: either the loop is over, or `x < b`.
+    fn count_to(&mut self, x: Option<&Lin>, a: &Lin, b: &Lin) {
+        let x = x.unwrap();
+        let more = self.p.lt(x, b);
+        let mark = self.p.facts.len();
+        self.p.assume(more.not());
+        // It stops as soon as it gets to `b`, or never starts.
+        let stops = Cond::Or(vec![self.p.le(x, b), self.p.eq(x, a)]);
+        self.p.assume(stops);
+        let l = self.loops.last().unwrap();
+        let exit = (self.values(l.depth), self.p.facts[l.mark..].to_vec());
+        self.loops.last_mut().unwrap().exits.push(exit);
+        self.p.facts.truncate(mark);
+        self.p.assume(more);
     }
 
     fn match_statement(&mut self, e: &E, arms: &[Arm], pos: Pos) -> R<bool> {
         let op = self.mutating(e, None)?;
         let op = if op.stable { op } else { self.own(op) };
+        let v = self.val(&op);
+        let full = self.p.has(&v);
+        let full = self.p.truth(&full);
         // Each case: name, C test, payload.
         let c = op.c.clone();
         let cases: Vec<(String, String, Vec<(String, Ty)>)> = match &op.ty {
@@ -1305,7 +2168,16 @@ impl<'a> Gen<'a> {
         };
         let mut left: Vec<&str> = cases.iter().map(|c| &c.0[..]).collect();
         let mut all_end = true;
+        let (depth, mark, before) = (self.scopes.len(), self.p.facts.len(), self.values(self.scopes.len()));
+        let mut paths = vec![];
         for (n, arm) in arms.iter().enumerate() {
+            self.p.facts.truncate(mark);
+            self.set_values(depth, &before);
+            match &arm.name[..] {
+                "some" | "ok" if matches!(op.ty, Opt(_) | Res(_)) => self.p.assume(full.clone()),
+                "none" | "err" if matches!(op.ty, Opt(_) | Res(_)) => self.p.assume(full.not()),
+                _ => {}
+            }
             let last = n + 1 == arms.len();
             let mut vars = vec![];
             let mut test = "1";
@@ -1332,7 +2204,11 @@ impl<'a> Gen<'a> {
                     return fail(arm.pos, format!("`{}` binds {} value(s), found {}", arm.name, case.2.len(), binds.len()));
                 }
                 for (b, (c, t)) in binds.iter().zip(&case.2) {
-                    vars.push((b, c.clone(), t.clone()));
+                    let known = match &arm.name[..] {
+                        "some" | "ok" if matches!(op.ty, Opt(_) | Res(_)) => Some(self.p.inside(&v, Self::range(t))),
+                        _ => None,
+                    };
+                    vars.push((b, c.clone(), t.clone(), known));
                 }
             }
             // The last arm needs no test once the cases are covered.
@@ -1343,7 +2219,12 @@ impl<'a> Gen<'a> {
             let ended = self.statements(&arm.body);
             self.close(ended);
             all_end &= ended;
+            if !ended {
+                paths.push(self.state(depth, mark));
+            }
         }
+        self.p.facts.truncate(mark);
+        self.join(depth, paths);
         if !left.is_empty() {
             return fail(pos, format!("this `match` is not exhaustive; it misses {}", left.join(", ")));
         }
@@ -1357,21 +2238,23 @@ impl<'a> Gen<'a> {
     }
 
     /// The C lvalue of something that is about to change.
-    fn place(&mut self, e: &E) -> R<(String, Ty)> {
+    fn place(&mut self, e: &E) -> R<(String, Ty, Vec<Op>)> {
         let mut indexes = vec![];
         self.place_indexes(e, &mut indexes)?;
-        self.place_at(e, &indexes)
+        let (c, t) = self.place_at(e, &indexes)?;
+        Ok((c, t, indexes))
     }
 
     /// Evaluates the array indexes in a place, outermost first.
-    fn place_indexes(&mut self, e: &E, out: &mut Vec<String>) -> R<()> {
+    fn place_indexes(&mut self, e: &E, out: &mut Vec<Op>) -> R<()> {
         match &e.k {
             Ex::Field(b, _) => self.place_indexes(b, out),
             Ex::Index(b, i) => {
                 self.place_indexes(b, out)?;
                 if let Some(Arr(_)) = self.peek_type(b) {
                     let i = self.expect_index(i)?;
-                    out.push(self.temp(&Int, &i.c));
+                    let (v, c) = (self.val(&i), self.temp(&Int, &i.c));
+                    out.push(Op { c, v: Some(v), ..i });
                 }
                 Ok(())
             }
@@ -1380,7 +2263,7 @@ impl<'a> Gen<'a> {
     }
 
     /// Shared arrays on the way are copied first.
-    fn place_at(&mut self, e: &E, indexes: &[String]) -> R<(String, Ty)> {
+    fn place_at(&mut self, e: &E, indexes: &[Op]) -> R<(String, Ty)> {
         match &e.k {
             Ex::Var(n) => match self.local(n).cloned() {
                 Some(l) if l.ty == Bad => fail(e.pos, ""),
@@ -1394,14 +2277,19 @@ impl<'a> Gen<'a> {
                 Ok((format!("{}.f{}", c, i), t))
             }
             Ex::Index(b, _) => {
-                let (i, before) = indexes.split_last().map_or(("", indexes), |(i, b)| (&i[..], b));
+                let (i, before) = indexes.split_last().map_or((None, indexes), |(i, b)| (Some(i), b));
                 let (c, t) = self.place_at(b, before)?;
                 match t {
                     Arr(t) => {
                         let id = self.id(&Arr(t.clone()));
-                        self.put(format!("{0} = {1}_unique({0});", c, id));
-                        self.trap_if(&format!("(u64){} >= (u64){}->len", i, c), e.pos, "index out of range");
-                        Ok((format!("{}->d[{}]", c, i), *t))
+                        if !matches!(&b.k, Ex::Var(n) if self.unique.contains(n)) {
+                            self.put(format!("{0} = {1}_unique({0});", c, id));
+                        }
+                        let i = i.unwrap();
+                        let v = self.held_at(b, before);
+                        let goal = self.in_range(i, &Op { c: String::new(), ty: Arr(t.clone()), owned: false, stable: true, v });
+                        self.check(goal, &format!("(u64){} >= (u64){}->len", i.c, c), e.pos, "index out of range");
+                        Ok((format!("{}->d[{}]", c, i.c), *t))
                     }
                     Map(..) => fail(e.pos, "cannot change a value inside a map; read it, change the copy, and store it with `m[k] = v`"),
                     Str => fail(e.pos, "a `str` cannot be changed; build a new one"),
@@ -1410,6 +2298,64 @@ impl<'a> Gen<'a> {
             }
             _ => fail(e.pos, "only a variable, or a field or element of one, can be changed"),
         }
+    }
+
+    /// The value a place holds, given the indexes in it.
+    fn held_at(&mut self, e: &E, indexes: &[Op]) -> Option<Lin> {
+        match &e.k {
+            Ex::Var(n) => self.local(n).map(|l| l.v.clone()),
+            Ex::Field(b, n) => {
+                let t = self.peek_type(b)?;
+                let (i, ft) = self.field(&t, n, e.pos).ok()?;
+                let v = self.held_at(b, indexes)?;
+                Some(self.p.field(&v, i, Self::range(&ft)))
+            }
+            Ex::Index(b, _) => {
+                let (i, before) = indexes.split_last()?;
+                let t = self.peek_type(e)?;
+                let v = self.held_at(b, before)?;
+                let i = self.val(i);
+                Some(self.p.elem(&v, &i, &self.kind(&t)))
+            }
+            _ => None,
+        }
+    }
+    /// Records that a place now holds `v`: the variable it is part of has a new value.
+    fn now_holds(&mut self, e: &E, indexes: &[Op], v: Lin) {
+        match &e.k {
+            Ex::Var(n) => {
+                if let Some(l) = self.scopes.iter_mut().rev().find_map(|s| s.vars.iter_mut().rev().find(|v| v.name == *n)) {
+                    l.v = v;
+                }
+            }
+            Ex::Field(b, n) => {
+                let (s, old) = match (self.peek_type(b), self.held_at(b, indexes)) {
+                    (Some(Struct(s)), Some(old)) => (s, old),
+                    _ => unreachable!("only a struct has fields"),
+                };
+                let all = self.structs[s].fields.clone();
+                let mut out = vec![];
+                for (i, (name, t)) in all.iter().enumerate() {
+                    out.push(if name == n { v.clone() } else { self.p.field(&old, i, Self::range(t)) });
+                }
+                let v = self.p.structure(out);
+                self.now_holds(b, indexes, v);
+            }
+            Ex::Index(b, _) => {
+                let (i, before) = indexes.split_last().unwrap();
+                let (i, old) = (self.val(i), self.held_at(b, before).unwrap());
+                let max = self.peek_type(b).map_or(0, |t| self.max_len(&t));
+                let v = self.p.store(old, i, v, max);
+                self.now_holds(b, before, v);
+            }
+            _ => unreachable!("not a place"),
+        }
+    }
+    /// The place changed in a way that is not followed.
+    fn forget(&mut self, e: &E, indexes: &[Op], t: &Ty) -> Lin {
+        let v = self.p.fresh(Self::range(t));
+        self.now_holds(e, indexes, v.clone());
+        v
     }
 
     fn assign(&mut self, place: &E, op: Option<&'static str>, e: &E) -> R<()> {
@@ -1423,9 +2369,10 @@ impl<'a> Gen<'a> {
                 let v = self.own(v);
                 let k = self.expect(k, &kt)?;
                 let k = self.own(k);
-                let (c, t) = self.place(b)?;
+                let (c, t, at) = self.place(b)?;
                 let (k, v) = (self.take(&k), self.take(&v));
                 self.put(format!("{0} = {1}_set({0}, {2}, {3});", c, self.id(&t), k, v));
+                self.forget(b, &at, &t);
                 return Ok(());
             }
         }
@@ -1436,19 +2383,26 @@ impl<'a> Gen<'a> {
         let v = self.mutating(e, want.as_ref())?;
         if let Some(op) = op {
             let v = if v.ty == Str || v.ty == sec(Str) { v } else { let c = self.temp(&v.ty, &v.c); Op { c, ..v } };
-            let (c, t) = self.place(place)?;
+            let (c, t, at) = self.place(place)?;
+            let old = self.held_at(place, &at);
             if op == "+" && *bare(&t) == Str {
                 let v = self.coerce(v, &t, e.pos)?;
                 self.put(format!("{0} = str_append({0}, {1});", c, v.c));
+                let (a, b) = (self.len(&Op { v: old, ..v.clone() }), self.len(&v));
+                let n = self.p.plus(&a, &b);
+                let new = self.p.sized(n);
+                self.now_holds(place, &at, new);
                 if is_secret(&t) {
                     self.put(format!("str_mark({});", c));
                 }
                 return Ok(());
             }
-            let old = Op { c: c.clone(), ty: t.clone(), owned: false, stable: false };
+            let old = Op { c: c.clone(), ty: t.clone(), owned: false, stable: false, v: old };
             let new = self.binary(op, old, v, place.pos)?;
             let new = self.coerce(new, &t, e.pos)?;
             self.put(format!("{} = {};", c, new.c));
+            let new = self.val(&new);
+            self.now_holds(place, &at, new);
             return Ok(());
         }
         let v = match &want {
@@ -1456,8 +2410,10 @@ impl<'a> Gen<'a> {
             None => v,
         };
         let v = self.own(v);
-        let (c, t) = self.place(place)?;
+        let (c, t, at) = self.place(place)?;
         let v = self.coerce(v, &t, e.pos)?;
+        let new = self.val(&v);
+        self.now_holds(place, &at, new);
         let v = self.take(&v);
         if self.counted(&t) {
             let old = self.temp(&t, &c);
@@ -1564,13 +2520,22 @@ impl<'a> Gen<'a> {
     fn expr(&mut self, e: &E, want: Option<&Ty>) -> R<Op> {
         let mut_ok = std::mem::take(&mut self.mut_ok);
         let pos = e.pos;
-        let plain = |c: String, ty: Ty| Ok(Op { c, ty, owned: false, stable: true });
+        let plain = |c: String, ty: Ty| Ok(Op { c, ty, owned: false, stable: true, v: None });
+        let known = |c: String, ty: Ty, v: Lin| Ok(Op { c, ty, owned: false, stable: true, v: Some(v) });
         match &e.k {
-            Ex::Int(i64::MIN) => plain("INT64_MIN".into(), Int),
-            Ex::Int(n) => plain(format!("INT64_C({})", n), Int),
-            Ex::Float(f) => plain(format!("{:e}", f), Float),
-            Ex::Bool(b) => plain((*b as u8).to_string(), Bool),
-            Ex::Str(b) => plain(self.literal(b), Str),
+            Ex::Int(n) => {
+                let c = if *n == i64::MIN { "INT64_MIN".into() } else { format!("INT64_C({})", n) };
+                known(c, Int, Lin::int(*n as i128))
+            }
+            Ex::Float(f) => {
+                let v = self.p.term("float", vec![Lin::int(f.to_bits() as i128)], None);
+                known(format!("{:e}", f), Float, v)
+            }
+            Ex::Bool(b) => known((*b as u8).to_string(), Bool, Lin::int(*b as i128)),
+            Ex::Str(b) => {
+                let v = self.p.text(b);
+                known(self.literal(b), Str, v)
+            }
             Ex::Interp(parts) => {
                 let mut ops = vec![];
                 let mut secret = false;
@@ -1588,7 +2553,8 @@ impl<'a> Gen<'a> {
                         Some(t @ Opt(_)) => {
                             let t = t.clone();
                             let c = self.temp(&t, "{0}");
-                            plain(c, t)
+                            let v = self.p.optional(None);
+                            known(c, t, v)
                         }
                         _ => fail(pos, "cannot tell which type this `none` is; add a type, like `let x: int? = none`"),
                     };
@@ -1597,7 +2563,7 @@ impl<'a> Gen<'a> {
                     if l.ty == Bad {
                         return fail(pos, "");
                     }
-                    return Ok(Op { c: l.c.clone(), ty: l.ty.clone(), owned: false, stable: !l.mutable });
+                    return Ok(Op { c: l.c.clone(), ty: l.ty.clone(), owned: false, stable: !l.mutable, v: Some(l.v.clone()) });
                 }
                 match self.names[self.module].get(n) {
                     Some(Sym::Const(e)) => {
@@ -1625,16 +2591,21 @@ impl<'a> Gen<'a> {
                 }
                 let b = self.expr(b, None)?;
                 let (i, t) = self.field(&b.ty, n, pos)?;
-                Ok(Op { c: format!("{}.f{}", b.c, i), ty: t, owned: false, stable: b.stable })
+                let v = self.val(&b);
+                let v = Some(self.p.field(&v, i, Self::range(&t)));
+                Ok(Op { c: format!("{}.f{}", b.c, i), ty: t, owned: false, stable: b.stable, v })
             }
             Ex::Index(b, i) => {
                 let b = self.expr(b, None)?;
                 match b.ty.clone() {
                     Arr(t) => {
                         let i = self.expect_index(i)?;
-                        self.trap_if(&format!("(u64){} >= (u64){}->len", i.c, b.c), pos, "index out of range");
+                        let goal = self.in_range(&i, &b);
+                        self.check(goal, &format!("(u64){} >= (u64){}->len", i.c, b.c), pos, "index out of range");
                         let c = self.temp(&t, &format!("{}->d[{}]", b.c, i.c));
-                        Ok(Op { c, ty: *t, owned: false, stable: b.stable })
+                        let (xs, at) = (self.val(&b), self.val(&i));
+                        let v = Some(self.p.elem(&xs, &at, &self.kind(&t)));
+                        Ok(Op { c, ty: *t, owned: false, stable: b.stable, v })
                     }
                     Map(k, v) => {
                         let i = self.expr(i, Some(&k))?;
@@ -1646,14 +2617,19 @@ impl<'a> Gen<'a> {
                         let t = Opt(v);
                         let c = self.temp(&t, "{0}");
                         self.put(format!("{{ {} *p = {}_get({}, {}); if (p) {{ {4}.has = 1; {4}.v = *p; }} }}", vc, id, b.c, i.c, c));
-                        Ok(Op { c, ty: t, owned: false, stable: b.stable })
+                        let (m, k) = (self.val(&b), self.val(&i));
+                        let v = Some(self.p.term("get", vec![m, k], None));
+                        Ok(Op { c, ty: t, owned: false, stable: b.stable, v })
                     }
                     t if *bare(&t) == Str => {
                         let i = self.expect_index(i)?;
-                        self.trap_if(&format!("(u64){} >= (u64){}->len", i.c, b.c), pos, "index out of range");
+                        let goal = self.in_range(&i, &b);
+                        self.check(goal, &format!("(u64){} >= (u64){}->len", i.c, b.c), pos, "index out of range");
                         let ty = if is_secret(&t) { sec(Int) } else { Int };
                         let c = self.temp(&ty, &format!("(unsigned char){}->d[{}]", b.c, i.c));
-                        plain(c, ty)
+                        let (s, at) = (self.val(&b), self.val(&i));
+                        let v = self.p.elem(&s, &at, &Kind { range: Some((0, 255)), fields: vec![] });
+                        known(c, ty, v)
                     }
                     t => fail(pos, format!("cannot index `{}`", self.show(&t))),
                 }
@@ -1663,33 +2639,51 @@ impl<'a> Gen<'a> {
                 if !matches!(bare(&b.ty), Str | Arr(_)) {
                     return fail(pos, format!("cannot slice `{}`", self.show(&b.ty)));
                 }
-                let from = match from {
-                    Some(e) => self.expect_index(e)?.c,
-                    None => "0".into(),
+                let n = self.len(&b);
+                let (from, fv) = match from {
+                    Some(e) => {
+                        let op = self.expect_index(e)?;
+                        let v = self.val(&op);
+                        (op.c, v)
+                    }
+                    None => ("0".into(), Lin::default()),
                 };
-                let to = match to {
-                    Some(e) => self.expect_index(e)?.c,
-                    None => format!("{}->len", b.c),
+                let (to, tv) = match to {
+                    Some(e) => {
+                        let op = self.expect_index(e)?;
+                        let v = self.val(&op);
+                        (op.c, v)
+                    }
+                    None => (format!("{}->len", b.c), n.clone()),
                 };
-                self.trap_if(&format!("{0} < 0 || {1} < {0} || {1} > {2}->len", from, to, b.c), pos, "slice out of range");
+                let goal = Cond::And(vec![self.p.le(&Lin::default(), &fv), self.p.le(&fv, &tv), self.p.le(&tv, &n)]);
+                self.check(goal, &format!("{0} < 0 || {1} < {0} || {1} > {2}->len", from, to, b.c), pos, "slice out of range");
+                let whole = self.val(&b);
+                let v = Some(self.p.part(whole, fv, &tv));
                 if *bare(&b.ty) == Str {
                     let c = format!("str_new({}->d + {}, {} - {})", b.c, from, to, from);
-                    return Ok(self.string(c, is_secret(&b.ty)));
+                    return Ok(Op { v, ..self.string(c, is_secret(&b.ty)) });
                 }
                 let c = format!("{}_slice({}, {}, {})", self.id(&b.ty), b.c, from, to);
-                Ok(self.made(b.ty, &c))
+                Ok(Op { v, ..self.made(b.ty, &c) })
             }
             Ex::Un(op, x) => {
                 let x = self.expr(x, None)?;
                 match (*op, &x.ty) {
                     ("-", Int) => {
-                        self.trap_if(&format!("{} == INT64_MIN", x.c), pos, "integer overflow");
-                        let c = self.temp(&Int, &format!("-{}", x.c));
-                        plain(c, Int)
+                        let v = self.val(&x);
+                        let v = self.p.times(&v, &Lin::int(-1));
+                        let goal = self.fits(&v);
+                        self.check(goal, &format!("{} == INT64_MIN", x.c), pos, "integer overflow");
+                        let c = self.temp(&Int, &format!("(i64)(0 - (u64){})", x.c));
+                        known(c, Int, v)
                     }
                     ("-", Float) => plain(format!("(-({}))", x.c), Float),
                     ("-", t) if *t == sec(Int) => plain(format!("((i64)(0 - (u64){}))", x.c), t.clone()),
-                    ("!", t) if *bare(t) == Bool => plain(format!("((bool)({} ^ 1))", x.c), t.clone()),
+                    ("!", t) if *bare(t) == Bool => {
+                        let c = self.truth(&x).not();
+                        known(format!("((bool)({} ^ 1))", x.c), t.clone(), self.p.bool(c))
+                    }
                     ("~", t) if *bare(t) == Int => plain(format!("(~{})", x.c), t.clone()),
                     (_, t) => fail(pos, format!("`{}` does not work on `{}`", op, self.show(t))),
                 }
@@ -1705,11 +2699,18 @@ impl<'a> Gen<'a> {
                 }
                 self.put(format!("if ({}{})", if *op == "&&" { "" } else { "!" }, c));
                 self.open();
+                let xt = self.truth(&x);
+                let mark = self.p.facts.len();
+                self.p.assume(if *op == "&&" { xt.clone() } else { xt.not() });
                 let y = self.expr(b, None)?;
                 self.want_bool(&y, b.pos, op)?;
+                let yt = self.truth(&y);
+                self.p.facts.truncate(mark);
                 self.put(format!("{} = {};", c, y.c));
                 self.close(false);
-                plain(c, y.ty)
+                let both = vec![xt, yt];
+                let v = self.p.bool(if *op == "&&" { Cond::And(both) } else { Cond::Or(both) });
+                known(c, y.ty, v)
             }
             Ex::Bin(op, a, b) => {
                 let x = self.expr(a, None)?;
@@ -1745,7 +2746,9 @@ impl<'a> Gen<'a> {
                     self.put(format!("{}->d[{}] = {};", a.c, i, v));
                 }
                 self.put(format!("{}->len = {};", a.c, ops.len()));
-                Ok(a)
+                let items = ops.iter().map(|op| self.val(op)).collect();
+                let v = Some(self.p.items(items));
+                Ok(Op { v, ..a })
             }
             Ex::Repeat(v, n) => {
                 let t = match want {
@@ -1759,11 +2762,14 @@ impl<'a> Gen<'a> {
                 };
                 self.not_void(&op, v.pos)?;
                 let n = self.expect_index(n)?;
-                self.trap_if(&format!("{} < 0", n.c), pos, "negative array length");
+                let (x, nv) = (self.val(&op), self.val(&n));
+                let goal = self.p.le(&Lin::default(), &nv);
+                self.check(goal, &format!("{} < 0", n.c), pos, "negative array length");
+                let v = Some(self.p.repeat(x, nv));
                 let ty = Arr(Box::new(op.ty));
                 self.need(&ty);
                 let c = format!("{}_repeat({}, {})", self.id(&ty), op.c, n.c);
-                Ok(self.made(ty, &c))
+                Ok(Op { v, ..self.made(ty, &c) })
             }
             Ex::Map(all) => {
                 let (mut kt, mut vt) = match want {
@@ -1805,6 +2811,7 @@ impl<'a> Gen<'a> {
                 }
                 Ok(m)
             }
+            Ex::Try(_) | Ex::Diverge(_) if self.contract > 0 => fail(pos, "a contract cannot leave the function"),
             Ex::Try(x) => {
                 self.mut_ok = mut_ok;
                 let op = self.expr(x, None)?;
@@ -1829,15 +2836,25 @@ impl<'a> Gen<'a> {
                     let e = if owned { format!("{}.err", c) } else { format!("ret_s({}.err)", c) };
                     self.put(format!("{}.err = {};", out, e));
                 }
+                let whole = self.val(&op);
+                let has = self.p.has(&whole);
+                let has = self.p.truth(&has);
+                let mark = self.p.facts.len();
+                self.p.assume(has.not());
+                let gone = if r { None } else { Some(self.p.optional(None)) };
+                self.ensure(Some(Op { c: out.clone(), ty: ret.clone(), owned: false, stable: true, v: gone }), pos)?;
+                self.p.facts.truncate(mark);
+                self.p.assume(has);
                 self.drops(0, None);
                 self.put(format!("return {}; }}", out));
                 if t == Void {
                     return plain(String::new(), Void);
                 }
+                let v = Some(self.p.inside(&whole, Self::range(&t)));
                 if owned {
-                    return Ok(self.made(t, &format!("{}.v", c)));
+                    return Ok(Op { v, ..self.made(t, &format!("{}.v", c)) });
                 }
-                Ok(Op { c: format!("{}.v", c), ty: t, owned: false, stable: op.stable })
+                Ok(Op { c: format!("{}.v", c), ty: t, owned: false, stable: op.stable, v })
             }
             Ex::Else(a, b) => {
                 self.mut_ok = mut_ok;
@@ -1847,6 +2864,10 @@ impl<'a> Gen<'a> {
                     Res(t) => ((**t).clone(), true),
                     t => return fail(a.pos, format!("`??` needs an optional or result on the left, found `{}`", self.show(t))),
                 };
+                let whole = self.val(&a_op);
+                let has = self.p.has(&whole);
+                let has = self.p.truth(&has);
+                let inside = self.p.inside(&whole, Self::range(&t));
                 let a_op = self.own(a_op);
                 let a_c = self.take(&a_op);
                 let out = if t == Void {
@@ -1863,7 +2884,12 @@ impl<'a> Gen<'a> {
                     self.put(format!("rel_s({}.err);", a_c));
                 }
                 let mut ended = false;
+                let mut other = None;
+                let (depth, mark) = (self.scopes.len(), self.p.facts.len());
+                let before = self.values(depth);
+                self.p.assume(has.not());
                 match &b.k {
+                    Ex::Diverge(_) if self.contract > 0 => return fail(b.pos, "a contract cannot leave the function"),
                     Ex::Diverge(s) => ended = self.statement_inner(s)?,
                     Ex::Call(f, _) if matches!(&f.k, Ex::Var(n) if n == "panic") => {
                         self.expr(b, None)?;
@@ -1874,16 +2900,60 @@ impl<'a> Gen<'a> {
                     }
                     _ => {
                         let op = self.expect(b, &t)?;
+                        other = Some(self.val(&op));
                         let v = self.give(op);
                         self.put(format!("{} = {};", out, v));
                     }
                 }
+                self.p.facts.truncate(mark);
+                // `?? return xs.pop()` changes `xs`, but only when it leaves.
+                self.set_values(depth, &before);
                 self.close(ended);
                 if t == Void {
+                    self.p.assume(has);
                     return plain(String::new(), Void);
                 }
                 self.put(format!("else {} = {}.v;", out, a_c));
-                Ok(self.held(t, out))
+                let v = match other {
+                    // The left side was there, or this point is not reached.
+                    None => {
+                        self.p.assume(has);
+                        inside
+                    }
+                    Some(b) if t == Int => {
+                        let v = self.p.fresh(INT);
+                        let left = Cond::And(vec![has.clone(), self.p.eq(&v, &inside)]);
+                        let right = Cond::And(vec![has.not(), self.p.eq(&v, &b)]);
+                        self.p.assume(Cond::Or(vec![left, right]));
+                        v
+                    }
+                    Some(_) => self.p.fresh(Self::range(&t)),
+                };
+                Ok(Op { v: Some(v), ..self.held(t, out) })
+            }
+            Ex::All(name, a, b, body) => {
+                let mut leaves = None;
+                walk(&Node::E(body), &mut |n| if let Node::E(E { pos, k: Ex::Try(_) | Ex::Diverge(_) }) = n {
+                    leaves = Some(*pos);
+                });
+                if let Some(pos) = leaves {
+                    return fail(pos, "`all` cannot be left early");
+                }
+                let (a, b) = (self.expect(a, &Int)?, self.expect(b, &Int)?);
+                let (lo, hi) = (self.val(&a), self.val(&b));
+                let (a, b) = (self.temp(&Int, &a.c), self.temp(&Int, &b.c));
+                let (out, i) = (self.temp(&Bool, "1"), self.fresh());
+                let mark = self.p.facts.len();
+                let x = self.p.any_index(&lo, &hi);
+                self.put(format!("for (i64 {0} = {1}; {0} < {2} && {3}; {0}++)", i, a, b, out));
+                self.open();
+                self.bind(&[(name, i, Int, Some(x.clone()))], pos);
+                let (c, truth) = self.condition(body, "`all`")?;
+                self.put(format!("{} = {};", out, c));
+                self.close(false);
+                self.p.facts.truncate(mark);
+                let all = self.p.all(&x, lo, hi, truth);
+                known(out, Bool, self.p.bool(all))
             }
             Ex::Diverge(_) => unreachable!("only parsed after ??"),
             Ex::Call(f, args) => {
@@ -1957,11 +3027,13 @@ impl<'a> Gen<'a> {
         let secret = is_secret(&a.ty) || is_secret(&b.ty);
         let (x, y) = (&a.c, &b.c);
         let mark = |t: Ty| if secret { sec(t) } else { t };
-        let plain = |c: String, ty: Ty| Ok(Op { c, ty, owned: false, stable: true });
+        let plain = |c: String, ty: Ty| Ok(Op { c, ty, owned: false, stable: true, v: None });
         let (at, bt) = (bare(&a.ty).clone(), bare(&b.ty).clone());
         let cmp = matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=");
         let eq = matches!(op, "==" | "!=");
         if at == bt {
+            let (xv, yv) = (self.val(&a), self.val(&b));
+            let known = |c: String, ty: Ty, v: Lin| Ok(Op { c, ty, owned: false, stable: true, v: Some(v) });
             match &at {
                 Int if matches!(op, "+" | "-" | "*") && !secret => {
                     let f = match op {
@@ -1969,10 +3041,19 @@ impl<'a> Gen<'a> {
                         "-" => "sub",
                         _ => "mul",
                     };
-                    let c = self.fresh();
-                    self.put(format!("i64 {};", c));
-                    self.trap_if(&format!("__builtin_{}_overflow({}, {}, &{})", f, x, y, c), pos, "integer overflow");
-                    return plain(c, Int);
+                    let v = match op {
+                        "+" => self.p.plus(&xv, &yv),
+                        "-" => {
+                            let minus = self.p.times(&yv, &Lin::int(-1));
+                            self.p.plus(&xv, &minus)
+                        }
+                        _ => self.p.times(&xv, &yv),
+                    };
+                    let goal = self.fits(&v);
+                    // Wraps, so that the result is defined even if the prover were wrong.
+                    let c = self.temp(&Int, &format!("(i64)((u64){} {} (u64){})", x, op, y));
+                    self.check(goal, &format!("__builtin_{}_overflow({}, {}, &{})", f, x, y, c), pos, "integer overflow");
+                    return known(c, Int, v);
                 }
                 Int if matches!(op, "+" | "-" | "*" | "+%" | "-%" | "*%") => {
                     let c = self.temp(&Int, &format!("(i64)((u64){} {} (u64){})", x, &op[..1], y));
@@ -1982,38 +3063,78 @@ impl<'a> Gen<'a> {
                     if secret {
                         return fail(pos, format!("`{}` on a secret is not allowed: its timing would reveal the value", op));
                     }
-                    self.trap_if(&format!("{} == 0", y), pos, "division by zero");
-                    self.trap_if(&format!("{} == -1 && {} == INT64_MIN", y, x), pos, "integer overflow");
+                    let goal = Cond::Or(vec![self.p.lt(&yv, &Lin::default()), self.p.lt(&Lin::default(), &yv)]);
+                    self.check(goal, &format!("{} == 0", y), pos, "division by zero");
+                    let low = Lin::int(i64::MIN as i128);
+                    let goal = Cond::Or(vec![self.p.le(&yv, &Lin::int(-2)), self.p.le(&Lin::default(), &yv), self.p.lt(&low, &xv)]);
+                    self.check(goal, &format!("{} == -1 && {} == INT64_MIN", y, x), pos, "integer overflow");
                     let c = self.temp(&Int, &format!("{} {} {}", x, op, y));
-                    return plain(c, Int);
+                    let (q, rest) = self.p.divide(&xv, &yv);
+                    return known(c, Int, if op == "/" { q } else { rest });
                 }
+                Int if op == "&" && !secret => return known(format!("({} & {})", x, y), Int, self.p.mask(&xv, &yv)),
                 Int if matches!(op, "&" | "|" | "^") => return plain(format!("({} {} {})", x, op, y), mark(Int)),
                 Int if matches!(op, "<<" | ">>") => {
                     if is_secret(&b.ty) {
                         return fail(pos, "a shift amount cannot be secret");
                     }
-                    self.trap_if(&format!("(u64){} > 63", y), pos, "shift amount out of range");
+                    let goal = Cond::And(vec![self.p.le(&Lin::default(), &yv), self.p.le(&yv, &Lin::int(63))]);
+                    self.check(goal, &format!("(u64){} > 63", y), pos, "shift amount out of range");
                     let c = if op == "<<" { format!("(i64)((u64){} << {})", x, y) } else { format!("{} >> {}", x, y) };
                     let c = self.temp(&Int, &c);
+                    if op == ">>" && !secret {
+                        return known(c, Int, self.p.shift(&xv, &yv));
+                    }
                     return plain(c, mark(Int));
                 }
-                Int | Float if cmp => {
+                Int if cmp && !secret => {
+                    let t = match op {
+                        "==" => self.p.eq(&xv, &yv),
+                        "!=" => self.p.eq(&xv, &yv).not(),
+                        "<" => self.p.lt(&xv, &yv),
+                        "<=" => self.p.le(&xv, &yv),
+                        ">" => self.p.lt(&yv, &xv),
+                        _ => self.p.le(&yv, &xv),
+                    };
+                    return known(format!("({} {} {})", x, op, y), Bool, self.p.bool(t));
+                }
+                Float if cmp => {
+                    let f = match op {
+                        "==" => "f==",
+                        "!=" => "f!=",
+                        "<" => "f<",
+                        "<=" => "f<=",
+                        ">" => "f>",
+                        _ => "f>=",
+                    };
+                    let v = self.p.term(f, vec![xv, yv], prove::BIT);
+                    return known(format!("({} {} {})", x, op, y), Bool, v);
+                }
+                Int if cmp => {
                     let c = format!("{} {} {}", x, op, y);
                     return plain(if secret { format!("ct_bool({})", c) } else { format!("({})", c) }, mark(Bool));
                 }
                 Bool if eq => {
                     let c = format!("{} {} {}", x, op, y);
+                    if !secret {
+                        let same = self.equal_values(&xv, &yv, &Bool);
+                        return known(format!("({})", c), Bool, self.p.bool(if op == "==" { same } else { same.not() }));
+                    }
                     return plain(if secret { format!("ct_bool({})", c) } else { format!("({})", c) }, mark(Bool));
                 }
                 Float if matches!(op, "+" | "-" | "*" | "/") => return plain(format!("({} {} {})", x, op, y), Float),
                 Str if op == "+" => {
                     let c = format!("str_join(2, (Str *[]){{ {}, {} }})", x, y);
-                    return Ok(self.string(c, secret));
+                    let n = self.p.len(&xv, 1 << 56);
+                    let m = self.p.len(&yv, 1 << 56);
+                    let n = self.p.plus(&n, &m);
+                    return Ok(Op { v: Some(self.p.sized(n)), ..self.string(c, secret) });
                 }
                 Str if eq => {
                     let f = if secret { "str_ct_eq" } else { "str_eq" };
                     let c = self.temp(&Bool, &format!("{}({}, {}) {} 1", f, x, y, op));
-                    return plain(c, mark(Bool));
+                    let t = self.p.same(&xv, &yv, Some(1 << 56));
+                    return known(c, mark(Bool), self.p.bool(if op == "==" { t } else { t.not() }));
                 }
                 Str if cmp && !secret => {
                     let c = self.temp(&Bool, &format!("str_cmp({}, {}) {} 0", x, y, op));
@@ -2022,7 +3143,8 @@ impl<'a> Gen<'a> {
                 _ if eq && a.ty == b.ty && self.comparable(&at, &mut vec![]) => {
                     let same = self.equals(&at, x, y);
                     let c = self.temp(&Bool, &format!("{} {} 1", same, op));
-                    return plain(c, Bool);
+                    let t = self.equal_values(&xv, &yv, &at);
+                    return known(c, Bool, self.p.bool(if op == "==" { t } else { t.not() }));
                 }
                 _ => {}
             }
@@ -2096,7 +3218,7 @@ impl<'a> Gen<'a> {
                 return fail(pos, format!("`{}` holds no values; write it without parentheses", n));
             }
             let c = if self.simple_enum(i) { format!("INT64_C({})", v) } else { format!("((struct {0} *)&{0}_unit[{1}])", self.id(&ty), v) };
-            return Ok(Op { c, ty, owned: false, stable: true });
+            return Ok(Op { c, ty, owned: false, stable: true, v: None });
         }
         let args = args.unwrap_or(&[]);
         self.arity(n, args, types.len(), pos)?;
@@ -2121,6 +3243,13 @@ impl<'a> Gen<'a> {
             Ex::Var(n) => {
                 if self.local(n).is_some() {
                     return fail(pos, format!("`{}` is a variable, not a function", n));
+                }
+                if let ("old", true, [Arg { e: E { k: Ex::Var(x), .. }, .. }]) = (&n[..], self.contract > 0, args) {
+                    let name = format!("old {}", x);
+                    return match self.local(&name).or_else(|| self.old.iter().find(|l| l.name == name)) {
+                        Some(l) => Ok(Op { c: l.c.clone(), ty: l.ty.clone(), owned: false, stable: true, v: Some(l.v.clone()) }),
+                        None => fail(pos, "`old(x)` is the value of a `mut` parameter before the call; it only works in an `ensures`, `invariant` or `prove`"),
+                    };
                 }
                 if BUILTINS.contains(&&n[..]) {
                     self.no_names(args)?;
@@ -2153,7 +3282,16 @@ impl<'a> Gen<'a> {
                 let d = &self.fns[i];
                 let (name, params, ret) = (d.name.clone(), d.params.clone(), d.ret.clone());
                 self.arity(&name, args, params.len(), pos)?;
+                if self.contract > 0 {
+                    if !d.requires.is_empty() {
+                        return fail(pos, format!("a contract cannot call `{}`, which has a `requires` of its own", name));
+                    }
+                    if params.iter().any(|p| self.has_cap(&p.2)) {
+                        return fail(pos, "a contract cannot use a capability");
+                    }
+                }
                 let mut cs = vec![String::new(); args.len()];
+                let mut vs = vec![Lin::default(); args.len()];
                 let mut places = vec![];
                 for (n, (a, (pname, is_mut, t))) in args.iter().zip(&params).enumerate() {
                     if a.name.is_some() {
@@ -2178,10 +3316,13 @@ impl<'a> Gen<'a> {
                         self.place_indexes(&a.e, &mut indexes)?;
                         places.push((n, a, t, indexes));
                     } else {
-                        cs[n] = self.expect(&a.e, t)?.c;
+                        let op = self.expect(&a.e, t)?;
+                        vs[n] = self.val(&op);
+                        cs[n] = op.c;
                     }
                 }
-                for (n, a, t, indexes) in places {
+                for (n, a, t, indexes) in &places {
+                    let (n, t) = (*n, *t);
                     let (c, pt) = self.place_at(&a.e, &indexes)?;
                     if pt != *t {
                         return fail(a.e.pos, format!("expected exactly `{}` for a `mut` parameter, found `{}`", self.show(t), self.show(&pt)));
@@ -2190,13 +3331,50 @@ impl<'a> Gen<'a> {
                     let p = self.fresh();
                     self.put(format!("{} *{} = &{};", ct, p, c));
                     cs[n] = p;
+                    vs[n] = self.held_at(&a.e, indexes).unwrap_or_default();
+                }
+                let mut vars = vec![];
+                for (n, (name, is_mut, ty)) in params.iter().enumerate().filter(|p| p.1 .0 != "_") {
+                    let c = if *is_mut { format!("(*{})", cs[n]) } else { cs[n].clone() };
+                    vars.push(Local { name: name.clone(), c, ty: ty.clone(), mutable: false, v: vs[n].clone() });
+                }
+                for e in self.fns[i].requires.clone() {
+                    self.beside(i, vars.clone(), |g| g.clause(&e, pos, &format!("this call breaks a `requires` of `{}`", name)))?;
                 }
                 let c = format!("f{}({})", i, cs.join(", "));
+                // Without capabilities or `mut`, the same arguments always give the same result.
+                let pure = places.is_empty() && !params.iter().any(|p| self.has_cap(&p.2)) && !self.has_cap(&ret);
+                let result = if pure {
+                    let mut key = vec![Lin::int(i as i128)];
+                    key.extend(vs.iter().cloned());
+                    self.p.term("call", key, Self::range(&ret))
+                } else {
+                    self.p.fresh(Self::range(&ret))
+                };
+                for (n, a, t, indexes) in &places {
+                    let new = self.forget(&a.e, indexes, t);
+                    let (name, _, _) = &params[*n];
+                    if let Some(l) = vars.iter().position(|l| l.name == *name) {
+                        let old = Local { name: format!("old {}", name), ..vars[l].clone() };
+                        vars[l].v = new;
+                        vars.push(old);
+                    }
+                }
+                if self.contract == 0 && !self.fns[i].ensures.is_empty() {
+                    if ret != Void {
+                        vars.push(Local { name: "result".into(), c: String::new(), ty: ret.clone(), mutable: false, v: result.clone() });
+                    }
+                    for e in self.fns[i].ensures.clone() {
+                        if let Ok((c, _)) = self.beside(i, vars.clone(), |g| g.meaning(&e)) {
+                            self.p.assume(c);
+                        }
+                    }
+                }
                 if ret == Void {
                     self.put(c + ";");
-                    return Ok(Op { c: String::new(), ty: Void, owned: false, stable: true });
+                    return Ok(Op { c: String::new(), ty: Void, owned: false, stable: true, v: None });
                 }
-                Ok(self.made(ret, &c))
+                Ok(Op { v: Some(result), ..self.made(ret, &c) })
             }
             Sym::Struct(i) => {
                 let (name, fields) = (self.structs[i].name.clone(), self.structs[i].fields.clone());
@@ -2220,12 +3398,33 @@ impl<'a> Gen<'a> {
                         None => return fail(pos, format!("field `{}` of `{}` is missing", f.0, name)),
                     }
                 }
-                let v = if c.is_empty() { "{0}".to_string() } else { format!("{{ {} }}", c.join(", ")) };
-                Ok(self.made(Struct(i), &v))
+                let text = if c.is_empty() { "{0}".to_string() } else { format!("{{ {} }}", c.join(", ")) };
+                let all = given.iter().flatten().map(|op| self.val(op)).collect();
+                let v = Some(self.p.structure(all));
+                Ok(Op { v, ..self.made(Struct(i), &text) })
             }
             Sym::Enum(i) => fail(pos, format!("name a variant, like `{}.{}`", self.enums[i].name, self.enums[i].variants[0].0)),
             Sym::Const(_) => fail(pos, "a const cannot be called"),
         }
+    }
+
+    /// Whether a value of this type could hold a capability.
+    fn has_cap(&self, t: &Ty) -> bool {
+        let (mut left, mut seen) = (vec![t.clone()], HashSet::new());
+        while let Some(t) = left.pop() {
+            if !seen.insert(t.clone()) {
+                continue;
+            }
+            match t {
+                Ty::Cap(_) => return true,
+                Arr(t) | Opt(t) | Res(t) | Secret(t) => left.push(*t),
+                Map(k, v) => left.extend([*k, *v]),
+                Struct(i) => left.extend(self.structs[i].fields.iter().map(|f| f.1.clone())),
+                Enum(i) => left.extend(self.enums[i].variants.iter().flat_map(|v| v.1.iter().cloned())),
+                _ => {}
+            }
+        }
+        false
     }
 
     fn misplaced<X>(&self, pos: Pos) -> R<X> {
@@ -2241,7 +3440,7 @@ impl<'a> Gen<'a> {
             _ => 1,
         };
         self.arity(n, args, count, pos)?;
-        let plain = |c: String, ty: Ty| Ok(Op { c, ty, owned: false, stable: true });
+        let plain = |c: String, ty: Ty| Ok(Op { c, ty, owned: false, stable: true, v: None });
         let inner = match (n, want) {
             ("some", Some(Opt(t))) | ("ok", Some(Res(t))) => Some((**t).clone()),
             _ => None,
@@ -2252,12 +3451,7 @@ impl<'a> Gen<'a> {
         let first = &args[0].e;
         if let Some(t) = inner {
             let op = self.expect(first, &t)?;
-            let v = self.give(op);
-            return Ok(if n == "some" {
-                self.made(Opt(Box::new(t)), &format!("{{ 1, {} }}", v))
-            } else {
-                self.made(Res(Box::new(t)), &format!("{{ 0, {} }}", v))
-            });
+            return Ok(self.wrap(n, op));
         }
         if n == "err" {
             let t = match want {
@@ -2265,8 +3459,9 @@ impl<'a> Gen<'a> {
                 _ => return fail(pos, "cannot tell which type this `err` is; add a type, like `let r: int! = err(\"why\")`"),
             };
             let op = self.expect(first, &Str)?;
-            let v = self.give(op);
-            return Ok(self.made(t, &format!("{{ {} }}", v)));
+            let c = self.give(op);
+            let v = Some(self.p.optional(None));
+            return Ok(Op { v, ..self.made(t, &format!("{{ {} }}", c)) });
         }
         if n == "select" {
             let c = self.expect(first, &sec(Bool))?;
@@ -2287,9 +3482,7 @@ impl<'a> Gen<'a> {
         };
         match (n, &op.ty) {
             ("some", _) | ("ok", _) => {
-                let t = op.ty.clone();
-                let v = self.give(op);
-                Ok(if n == "some" { self.made(Opt(Box::new(t)), &format!("{{ 1, {} }}", v)) } else { self.made(Res(Box::new(t)), &format!("{{ 0, {} }}", v)) })
+                Ok(self.wrap(n, op))
             }
             ("str", _) => self.text(op, pos),
             ("int", Float) => {
@@ -2305,13 +3498,20 @@ impl<'a> Gen<'a> {
                 self.out_opt(n, t, &[op.c])
             }
             ("byte", Int) => {
-                self.trap_if(&format!("(u64){} > 255", op.c), pos, "byte must be 0 to 255");
-                Ok(self.string(format!("str_byte({})", op.c), false))
+                let v = self.val(&op);
+                let goal = Cond::And(vec![self.p.le(&Lin::default(), &v), self.p.le(&v, &Lin::int(255))]);
+                self.check(goal, &format!("(u64){} > 255", op.c), pos, "byte must be 0 to 255");
+                let v = Some(self.p.sized(Lin::int(1)));
+                Ok(Op { v, ..self.string(format!("str_byte({})", op.c), false) })
             }
             ("byte", t) if *t == sec(Int) => Ok(self.string(format!("str_byte({})", op.c), true)),
             ("abs", Int) => {
-                self.trap_if(&format!("{} == INT64_MIN", op.c), pos, "integer overflow");
-                plain(format!("({0} < 0 ? -{0} : {0})", op.c), Int)
+                let v = self.val(&op);
+                let minus = self.p.times(&v, &Lin::int(-1));
+                let goal = self.fits(&minus);
+                self.check(goal, &format!("{} == INT64_MIN", op.c), pos, "integer overflow");
+                let v = Some(self.p.most(&v, &minus));
+                Ok(Op { c: format!("({0} < 0 ? (i64)(0 - (u64){0}) : {0})", op.c), ty: Int, owned: false, stable: true, v })
             }
             ("abs", Float) => plain(format!("fabs({})", op.c), Float),
             ("min" | "max", Int | Float) => {
@@ -2320,7 +3520,10 @@ impl<'a> Gen<'a> {
                 if t == Float {
                     return plain(format!("f{}({}, {})", n, op.c, b.c), t);
                 }
-                plain(format!("({0} {2} {1} ? {0} : {1})", op.c, b.c, if n == "min" { "<" } else { ">" }), t)
+                let (x, y) = (self.val(&op), self.val(&b));
+                let v = Some(if n == "min" { self.p.least(&x, &y) } else { self.p.most(&x, &y) });
+                let c = format!("({0} {2} {1} ? {0} : {1})", op.c, b.c, if n == "min" { "<" } else { ">" });
+                Ok(Op { c, ty: t, owned: false, stable: true, v })
             }
             ("sqrt" | "floor" | "ceil" | "sin" | "cos" | "exp", Float) => plain(format!("{}({})", n, op.c), Float),
             ("ln", Float) => plain(format!("log({})", op.c), Float),
@@ -2330,16 +3533,29 @@ impl<'a> Gen<'a> {
             }
             ("fixed", Float) => {
                 let b = self.expect(&args[1].e, &Int)?;
-                self.trap_if(&format!("(u64){} > 100", b.c), pos, "digits must be 0 to 100");
+                let v = self.val(&b);
+                let goal = Cond::And(vec![self.p.le(&Lin::default(), &v), self.p.le(&v, &Lin::int(100))]);
+                self.check(goal, &format!("(u64){} > 100", b.c), pos, "digits must be 0 to 100");
                 Ok(self.made(Str, &format!("str_fixed({}, {})", op.c, b.c)))
             }
             ("panic", Str) => {
                 let at = self.at(pos);
                 self.put(format!("trap_str({}, {});", at, op.c));
+                self.p.facts.push(prove::NEVER);
                 plain(String::new(), Void)
             }
             _ => bad(self, &op),
         }
+    }
+
+    /// `some(x)` or `ok(x)`.
+    fn wrap(&mut self, n: &str, op: Op) -> Op {
+        let t = Box::new(op.ty.clone());
+        let v = self.val(&op);
+        let v = Some(self.p.optional(Some(v)));
+        let c = self.give(op);
+        let made = if n == "some" { self.made(Opt(t), &format!("{{ 1, {} }}", c)) } else { self.made(Res(t), &format!("{{ 0, {} }}", c)) };
+        Op { v, ..made }
     }
 
     /// Calls a runtime function that returns whether it filled in a value.
@@ -2378,7 +3594,7 @@ impl<'a> Gen<'a> {
         }
         let recv = self.expr(b, None)?;
         let r = recv.c.clone();
-        let plain = |c: String, ty: Ty| Ok(Op { c, ty, owned: false, stable: true });
+        let plain = |c: String, ty: Ty| Ok(Op { c, ty, owned: false, stable: true, v: None });
         let strs = Arr(Box::new(Str));
         let list = match &recv.ty {
             Ty::Cap(c) => cap_methods(*c),
@@ -2418,8 +3634,19 @@ impl<'a> Gen<'a> {
         };
         let a = self.args(n, args, &types, pos)?;
         match (recv.ty.clone(), n) {
-            (_, "len") => plain(format!("{}->len", r), Int),
-            (Str, "find") => self.out_opt("str_find", Int, &[r, a[0].clone()]),
+            (Map(..), "len") => plain(format!("{}->len", r), Int),
+            (_, "len") => {
+                let v = Some(self.len(&recv));
+                Ok(Op { c: format!("{}->len", r), ty: Int, owned: false, stable: true, v })
+            }
+            (Str, "find") => {
+                let n = self.len(&recv);
+                let op = self.out_opt("str_find", Int, &[r, a[0].clone()])?;
+                let v = self.p.fresh(None);
+                let at = self.p.inside(&v, INT);
+                self.p.within(&at, &Lin::default(), &n);
+                Ok(Op { v: Some(v), ..op })
+            }
             (Str, "contains") => {
                 let c = self.temp(&Bool, &format!("str_find({}, {}, 0)", r, a[0]));
                 plain(c, Bool)
@@ -2463,24 +3690,34 @@ impl<'a> Gen<'a> {
     }
 
     fn mutator(&mut self, b: &E, t: Ty, n: &str, args: &[Arg], pos: Pos) -> R<Op> {
-        let nothing = Op { c: String::new(), ty: Void, owned: false, stable: true };
+        let nothing = Op { c: String::new(), ty: Void, owned: false, stable: true, v: None };
         let id = self.id(&t);
         self.arity(n, args, matches!(n, "push" | "remove") as usize, pos)?;
         match t {
             Arr(t) if n == "push" => {
                 let v = self.expect(&args[0].e, &t)?;
                 let v = self.own(v);
-                let (c, _) = self.place(b)?;
+                let x = self.val(&v);
+                let (c, t, at) = self.place(b)?;
                 let v = self.take(&v);
                 self.put(format!("{0} = {1}_push({0}, {2});", c, id, v));
+                let (old, max) = (self.held_at(b, &at).unwrap_or_default(), self.max_len(&t));
+                let new = self.p.push(old, x, max);
+                self.now_holds(b, &at, new);
                 Ok(nothing)
             }
             Arr(t) if n == "pop" => {
-                let (c, _) = self.place(b)?;
+                let (c, at_ty, at) = self.place(b)?;
+                let (old, max) = (self.held_at(b, &at).unwrap_or_default(), self.max_len(&at_ty));
+                let (new, some) = self.p.popped(old.clone(), max);
+                let n = self.p.len(&new, max);
+                let x = self.p.elem(&old, &n, &self.kind(&t));
+                let v = Some(self.p.maybe(some, x));
+                self.now_holds(b, &at, new);
                 let ty = Opt(t);
                 let out = self.temp(&ty, "{0}");
                 self.put(format!("if ({0}->len) {{ {0} = {1}_unique({0}); {2}.has = 1; {2}.v = {0}->d[--{0}->len]; }}", c, id, out));
-                Ok(self.held(ty, out))
+                Ok(Op { v, ..self.held(ty, out) })
             }
             Arr(t) => {
                 let f = match *t {
@@ -2490,14 +3727,20 @@ impl<'a> Gen<'a> {
                     Secret(_) => return fail(pos, "sorting secrets would reveal their order"),
                     t => return fail(pos, format!("`sort` works on arrays of `int`, `float` or `str`, not `{}`", self.show(&t))),
                 };
-                let (c, _) = self.place(b)?;
+                let (c, t, at) = self.place(b)?;
+                let old = self.held_at(b, &at).unwrap_or_default();
+                let max = self.max_len(&t);
+                let n = self.p.len(&old, max);
+                let new = self.p.sized(n);
+                self.now_holds(b, &at, new);
                 self.put(format!("{0} = {1}_unique({0}); qsort({0}->d, {0}->len, sizeof {0}->d[0], {2});", c, id, f));
                 Ok(nothing)
             }
             Map(k, v) => {
                 let k = self.expect(&args[0].e, &k)?;
                 let k = self.own(k);
-                let (c, _) = self.place(b)?;
+                let (c, t, at) = self.place(b)?;
+                self.forget(b, &at, &t);
                 let ty = Opt(v);
                 let out = self.temp(&ty, "{0}");
                 self.put(format!("{0} = {1}_unique({0}); {2}.has = {1}_remove({0}, {3}, &{2}.v);", c, id, out, k.c));
@@ -2508,10 +3751,13 @@ impl<'a> Gen<'a> {
     }
 
     fn capability(&mut self, cap: Cap, r: String, n: &str, args: &[Arg], pos: Pos) -> R<Op> {
+        if self.contract > 0 {
+            return fail(pos, "a contract cannot use a capability");
+        }
         if !self.in_test {
             self.uses.push((pos, format!("{:?}.{}", cap, n)));
         }
-        let nothing = Op { c: String::new(), ty: Void, owned: false, stable: true };
+        let nothing = Op { c: String::new(), ty: Void, owned: false, stable: true, v: None };
         if cap == Cap::Declassify {
             self.arity(n, args, 1, pos)?;
             let op = self.expr(&args[0].e, None)?;
@@ -2551,7 +3797,7 @@ impl<'a> Gen<'a> {
             (Cap::Files, "make_dir") => return self.out_res("fs_make_dir", Void, &all),
             (Cap::Files, "exists") => {
                 let c = self.temp(&Bool, &format!("fs_exists({}, {})", r, a[0]));
-                return Ok(Op { c, ty: Bool, owned: false, stable: true });
+                return Ok(Op { c, ty: Bool, owned: false, stable: true, v: None });
             }
             (Cap::Files, "list") => return self.out_res("fs_list", strs, &all),
             (Cap::Files, "only") => return self.out_res("fs_only", files, &all),
@@ -2561,12 +3807,12 @@ impl<'a> Gen<'a> {
             (Cap::Env, "secret") => return self.out_opt("env_get", sec(Str), &a),
             (Cap::Clock, _) => {
                 let c = self.temp(&Int, &format!("clock_{}()", n));
-                return Ok(Op { c, ty: Int, owned: false, stable: true });
+                return Ok(Op { c, ty: Int, owned: false, stable: true, v: None });
             }
             (Cap::Random, "int") => {
                 self.trap_if(&format!("{} > {}", a[0], a[1]), pos, "empty range");
                 let c = self.temp(&Int, &format!("random_int({}, {})", a[0], a[1]));
-                return Ok(Op { c, ty: Int, owned: false, stable: true });
+                return Ok(Op { c, ty: Int, owned: false, stable: true, v: None });
             }
             (Cap::Random, _) => {
                 self.trap_if(&format!("{} < 0", a[0]), pos, "negative length");
@@ -2599,16 +3845,104 @@ fn root(e: &E) -> Option<&str> {
 
 /// Whether an expression reads the variable `n` anywhere.
 fn mentions(e: &E, n: &str) -> bool {
-    let m = |e: &E| mentions(e, n);
-    match &e.k {
-        Ex::Var(v) => v == n,
-        Ex::Int(_) | Ex::Float(_) | Ex::Bool(_) | Ex::Str(_) => false,
-        Ex::Interp(a) | Ex::Arr(a) => a.iter().any(m),
-        Ex::Field(a, _) | Ex::Un(_, a) | Ex::Try(a) => m(a),
-        Ex::Index(a, b) | Ex::Bin(_, a, b) | Ex::Repeat(a, b) | Ex::Else(a, b) => m(a) || m(b),
-        Ex::Slice(a, b, c) => m(a) || b.as_ref().map_or(false, |e| m(e)) || c.as_ref().map_or(false, |e| m(e)),
-        Ex::Call(f, args) => m(f) || args.iter().any(|a| m(&a.e)),
-        Ex::Map(a) => a.iter().any(|(k, v)| m(k) || m(v)),
-        Ex::Diverge(s) => matches!(&s.k, Sk::Return(Some(e)) if m(e)),
+    let mut found = false;
+    walk(&Node::E(e), &mut |x| found |= matches!(x, Node::E(E { k: Ex::Var(v), .. }) if v == n));
+    found
+}
+
+fn is_var(e: &E, n: &str) -> bool {
+    matches!(&e.k, Ex::Var(v) if v == n)
+}
+
+/// Whether two expressions name the same variable or field.
+fn same_place(a: &E, b: &E) -> bool {
+    match (&a.k, &b.k) {
+        (Ex::Var(a), Ex::Var(b)) => a == b,
+        (Ex::Field(a, n), Ex::Field(b, m)) => n == m && same_place(a, b),
+        _ => false,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Node<'a> {
+    E(&'a E),
+    S(&'a St),
+}
+
+/// Calls `f` for everything in a piece of the tree, parents first.
+fn walk<'a>(n: &Node<'a>, f: &mut dyn FnMut(&Node<'a>)) {
+    f(n);
+    let mut parts: Vec<Node<'a>> = vec![];
+    match n {
+        Node::E(e) => match &e.k {
+            Ex::Var(_) | Ex::Int(_) | Ex::Float(_) | Ex::Bool(_) | Ex::Str(_) => {}
+            Ex::Interp(a) | Ex::Arr(a) => parts.extend(a.iter().map(Node::E)),
+            Ex::Field(a, _) | Ex::Un(_, a) | Ex::Try(a) => parts.push(Node::E(a)),
+            Ex::Index(a, b) | Ex::Bin(_, a, b) | Ex::Repeat(a, b) | Ex::Else(a, b) => parts.extend([Node::E(a), Node::E(b)]),
+            Ex::Slice(a, b, c) => {
+                parts.push(Node::E(a));
+                parts.extend(b.iter().chain(c).map(|e| Node::E(e)));
+            }
+            Ex::Call(g, args) => {
+                parts.push(Node::E(g));
+                parts.extend(args.iter().map(|a| Node::E(&a.e)));
+            }
+            Ex::Map(a) => a.iter().for_each(|(k, v)| parts.extend([Node::E(k), Node::E(v)])),
+            Ex::Diverge(s) => parts.push(Node::S(s)),
+            Ex::All(_, a, b, c) => parts.extend([Node::E(a), Node::E(b), Node::E(c)]),
+        },
+        Node::S(s) => match &s.k {
+            Sk::Let { e, .. } | Sk::Expr(e) | Sk::Assert(e) | Sk::Prove(e) | Sk::Return(Some(e)) => parts.push(Node::E(e)),
+            Sk::Assign { place, e, .. } => parts.extend([Node::E(place), Node::E(e)]),
+            Sk::If(c, a, b) => {
+                parts.push(Node::E(c));
+                parts.extend(a.iter().chain(b.iter().flatten()).map(Node::S));
+            }
+            Sk::While(c, inv, b) | Sk::For(_, _, c, inv, b) => {
+                parts.push(Node::E(c));
+                parts.extend(inv.iter().map(Node::E));
+                parts.extend(b.iter().map(Node::S));
+            }
+            Sk::Range(_, x, y, inv, b) => {
+                parts.extend([Node::E(x), Node::E(y)]);
+                parts.extend(inv.iter().map(Node::E));
+                parts.extend(b.iter().map(Node::S));
+            }
+            Sk::Match(e, arms) => {
+                parts.push(Node::E(e));
+                parts.extend(arms.iter().flat_map(|a| &a.body).map(Node::S));
+            }
+            Sk::Return(None) | Sk::Break | Sk::Continue => {}
+        },
+    }
+    for p in &parts {
+        walk(p, f);
+    }
+}
+
+/// The variables that this node itself changes.
+fn changes(n: &Node) -> Vec<String> {
+    let places: Vec<&E> = match n {
+        Node::S(St { k: Sk::Assign { place, .. }, .. }) => vec![place],
+        Node::E(E { k: Ex::Call(f, args), .. }) => {
+            let mut all: Vec<&E> = args.iter().filter(|a| a.is_mut).map(|a| &a.e).collect();
+            if let Ex::Field(b, m) = &f.k {
+                if matches!(&m[..], "push" | "pop" | "sort" | "remove") {
+                    all.push(b);
+                }
+            }
+            all
+        }
+        _ => vec![],
+    };
+    places.into_iter().filter_map(root).map(String::from).collect()
+}
+
+fn declares(s: &St, name: &str) -> bool {
+    match &s.k {
+        Sk::Let { name: n, .. } | Sk::Range(n, ..) => n == name,
+        Sk::For(a, b, ..) => a == name || b.as_deref() == Some(name),
+        Sk::Match(_, arms) => arms.iter().any(|a| a.binds.iter().flatten().any(|b| b == name)),
+        _ => false,
     }
 }

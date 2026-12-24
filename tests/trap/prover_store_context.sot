@@ -1,0 +1,13 @@
+// trap: index out of range
+// What `xs[i]` is while `i < a` says nothing about it afterwards.
+fn f(a: int, b: int, i: int, io: Console) {
+  var xs = [0; 4]
+  if a < 0 || a >= 4 || b < 0 || b >= 4 || i < 0 || i >= 4 { return }
+  xs[a] = 7
+  xs[b] = 9
+  if i < a { io.print("{xs[i]}") }
+  let u = xs[i]
+  let zs = [1]
+  if u != 9 { io.print("{zs[u]}") }
+}
+fn main(io: Console) { f(1, 2, 1, io) }

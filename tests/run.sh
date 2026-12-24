@@ -1,9 +1,11 @@
 #!/bin/sh
 # Runs every test program, eight at a time. `tests/run.sh file.sot ...` runs only those.
 # SAN=1 builds the good ones with address and undefined-behaviour checks.
+# DOUBT=1 keeps the checks that were proved, so a mistake by the prover fails the test.
 root=$(cd "$(dirname "$0")/.." && pwd) || exit 1
 cd "$root" || exit 1
 S=$root/target/release/sotto
+D=${DOUBT:+--doubt}
 if [ "$1" != --one ]; then
   all=
   [ $# -gt 0 ] || all=1
@@ -25,11 +27,11 @@ case $f in
 tests/ok/*)
   if [ -n "$SAN" ]; then
     # The kernel sandbox would block the sanitizer's own setup.
-    "$S" emit "$f" | sed 's/^  sandbox_init(/  if (0) sandbox_init(/' >"$T/p.c" &&
+    "$S" emit $D "$f" | sed 's/^  sandbox_init(/  if (0) sandbox_init(/' >"$T/p.c" &&
       cc -std=gnu11 -g -O1 -w -fno-strict-aliasing -fbracket-depth=4096 -fsanitize=address,undefined \
         -fno-sanitize-recover=undefined "$T/p.c" -o "$T/p" -lm
   else
-    "$S" build -o "$T/p" "$f"
+    "$S" build $D -o "$T/p" "$f"
   fi 2>"$T/err" || fail "does not compile: $(head -5 "$T/err")"
   mkdir "$T/w"
   (cd "$T/w" && ../p >../out 2>../err </dev/null)
@@ -44,11 +46,11 @@ tests/fail/*)
   ;;
 tests/trap/*)
   want=$(sed -n '1s|// trap: ||p' "$f")
-  "$S" run "$f" >/dev/null 2>"$T/err" </dev/null
+  "$S" run $D "$f" >/dev/null 2>"$T/err" </dev/null
   code=$?
   [ $code = 101 ] || fail "exit $code, wanted 101: $(head -2 "$T/err")"
   grep -qi "^trap:.*$want" "$T/err" || fail "expected \"$want\", got: $(head -2 "$T/err")"
   ;;
-std/*) "$S" test "$f" >"$T/out" 2>&1 || fail "$(grep -v '^ok' "$T/out" | head -5)" ;;
+std/*) "$S" test $D "$f" >"$T/out" 2>&1 || fail "$(grep -v '^ok' "$T/out" | head -5)" ;;
 *) "$S" check "$f" 2>"$T/err" || fail "$(head -3 "$T/err")" ;;
 esac

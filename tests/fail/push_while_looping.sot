@@ -1,0 +1,6 @@
+// error: goes over `xs` as it was at the start
+fn main(io: Console) {
+  var xs = [1, 2]
+  for x in xs { xs.push(x) }
+  io.print("{xs.len()}")
+}

@@ -1,0 +1,10 @@
+// trap: trap/requires.sot:9:14: this call breaks a `requires` of `inverse`, from tests/trap/requires.sot:3
+fn inverse(x: int) -> int
+  requires x != 0
+{
+  return 100 / x
+}
+fn main(io: Console) {
+  let n = "abc".len() - 3
+  io.print("{inverse(n)}")
+}

@@ -1,0 +1,8 @@
+// error: a contract cannot use a capability
+fn f(io: Console) -> int
+  ensures io.read_line() == none
+{
+  io.print("")
+  return 1
+}
+fn main(io: Console) { io.print("{f(io)}") }

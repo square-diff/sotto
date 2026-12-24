@@ -1,0 +1,27 @@
+
+fn partition(xs: mut [int], from: int, pivot: int) -> int    // small ones first; returns how far they go
+  requires 0 <= from && from <= xs.len()                     // the caller must keep this
+  ensures xs.len() == old(xs).len()                          // the function must keep these
+  ensures from <= result && result <= xs.len()
+  ensures all i in 0..from: xs[i] == old(xs)[i]
+  ensures all i in from..result: xs[i] < pivot
+  ensures all i in result..xs.len(): xs[i] >= pivot
+{
+  var at = from
+  for i in from..xs.len()
+    invariant xs.len() == old(xs).len()                      // true before every round
+    invariant from <= at && at <= i
+    invariant all j in 0..from: xs[j] == old(xs)[j]
+    invariant all j in from..at: xs[j] < pivot
+    invariant all j in at..i: xs[j] >= pivot
+  {
+    if xs[i] < pivot {
+      let t = xs[at]
+      xs[at] = xs[i]
+      xs[i] = t
+      at += 1
+    }
+  }
+  return at
+}
+fn main(io: Console) { var a=[3,1]; let _ = partition(mut a, 0, 2); io.print("{a.len()}") }

@@ -1,4 +1,5 @@
 mod gen;
+mod prove;
 mod syntax;
 
 use gen::{Cap, Module, Output, CAPS};
@@ -16,12 +17,13 @@ const SIGINT: i32 = 2;
 const SIG_IGN: usize = 1;
 
 const USAGE: &str = "\
-Sotto 0.1.0
+Sotto 0.2.0
 
   sotto run file.sot [args]       compile and run
   sotto build file.sot [-o out]   compile to a program
   sotto check file.sot            report errors only
   sotto test file.sot             run the `test` blocks in a file
+  sotto prove file.sot            list the checks that are left to run time
   sotto audit file.sot            show what a program can touch, and where
   sotto emit file.sot             print the generated C
   sotto guide                     print the whole language on one page
@@ -29,7 +31,9 @@ Sotto 0.1.0
 Options, before the file:
   --allow Console,Files=dir       refuse a program that asks for anything else;
                                   `Files=dir` confines it to that directory
-  --json                          errors, tests and audits as JSON
+  --doubt                         keep the checks that were proved, in case the
+                                  prover is wrong
+  --json                          errors, tests, proofs and audits as JSON
 ";
 
 const STD: &[(&str, &str)] = &[("std/sha256", include_str!("../std/sha256.sot"))];
@@ -185,6 +189,8 @@ struct Options {
     json: bool,
     /// Allowed capabilities, and a directory for `Files`.
     allow: Option<(Vec<Cap>, Option<String>)>,
+    /// Keep the checks that were proved, and report a proved one that fails.
+    doubt: bool,
 }
 
 fn parse_allow(list: &str) -> (Vec<Cap>, Option<String>) {
@@ -218,7 +224,7 @@ fn compile(file: &str, testing: bool, opt: &Options) -> (Sources, Output) {
         show_errors(&src, file, &[e], opt.json);
     }
     let dir = opt.allow.as_ref().and_then(|a| a.1.as_deref());
-    match gen::generate(&src.mods, testing, dir) {
+    match gen::generate(&src.mods, testing, opt.doubt, dir) {
         Ok(out) => {
             if let Some((allowed, _)) = &opt.allow {
                 let over: Vec<_> = out.caps.iter().filter(|c| !allowed.contains(c)).map(|c| format!("`{:?}`", c)).collect();
@@ -295,19 +301,45 @@ fn audit(file: &str, opt: &Options) {
     }
 }
 
+/// A module without `main` is checked the way its tests would be.
+fn has_main(file: &str) -> bool {
+    std::fs::read(file).ok().and_then(|t| syntax::parse(&t, 0).ok()).map_or(true, |items| {
+        items.iter().any(|(_, i)| matches!(i, Item::Fn { name, is_test: false, .. } if name == "main"))
+    })
+}
+
+/// Lists the checks that are left to run time.
+fn prove(file: &str, opt: &Options) {
+    let (src, out) = compile(file, !has_main(file), opt);
+    let own: Vec<_> = out.checks.iter().filter(|c| !STD.iter().any(|s| s.0 == src.mods[c.pos.file].file)).collect();
+    let left: Vec<_> = own.iter().filter(|c| !c.proved).collect();
+    if opt.json {
+        let rows: Vec<_> = left.iter().map(|c| {
+            format!("{{\"file\":{},\"line\":{},\"col\":{},\"check\":{}}}", json(&src.mods[c.pos.file].file), c.pos.line, c.pos.col, json(&c.what))
+        }).collect();
+        println!("{{\"ok\":true,\"proved\":{},\"checks\":{},\"left\":[{}]}}", own.len() - left.len(), own.len(), rows.join(","));
+        return;
+    }
+    for c in &left {
+        println!("{}:{}:{}: checked at run time: {}", src.mods[c.pos.file].file, c.pos.line, c.pos.col, c.what);
+    }
+    println!("{} of {} checks proved", own.len() - left.len(), own.len());
+}
+
 fn cli() {
     let mut args: Vec<String> = vec![];
     for a in std::env::args_os().skip(1) {
         args.push(a.into_string().unwrap_or_else(|_| die("arguments must be UTF-8")));
     }
     let cmd = if args.is_empty() { String::new() } else { args.remove(0) };
-    let mut opt = Options { json: false, allow: None };
+    let mut opt = Options { json: false, allow: None, doubt: false };
     let mut out = None;
     while args.first().map_or(false, |a| a.starts_with('-')) {
         let flag = args.remove(0);
         let mut value = || if args.is_empty() { die(format!("{} needs a value", flag)) } else { args.remove(0) };
         match &flag[..] {
             "--json" => opt.json = true,
+            "--doubt" => opt.doubt = true,
             "--allow" => opt.allow = Some(parse_allow(&value())),
             "-o" if cmd == "build" => out = Some(value()),
             _ => die(format!("unknown option `{}`; options go before the file\n\n{}", flag, USAGE)),
@@ -317,7 +349,7 @@ fn cli() {
         "guide" => return print!("{}", include_str!("../docs/guide.md")),
         "" | "help" | "--help" | "-h" => return print!("{}", USAGE),
         "version" | "--version" | "-V" => return println!("sotto {}", env!("CARGO_PKG_VERSION")),
-        "run" | "build" | "check" | "test" | "audit" | "emit" => {}
+        "run" | "build" | "check" | "test" | "audit" | "prove" | "emit" => {}
         _ => die(format!("unknown command `{}`\n\n{}", cmd, USAGE)),
     }
     if args.is_empty() {
@@ -336,12 +368,9 @@ fn cli() {
         "test" => test(&file, &opt),
         "audit" => audit(&file, &opt),
         "emit" => print!("{}", compile(&file, false, &opt).1.c),
+        "prove" => prove(&file, &opt),
         "check" => {
-            // A module without `main` is checked the way its tests would be.
-            let has_main = std::fs::read(&file).ok().and_then(|t| syntax::parse(&t, 0).ok()).map_or(true, |items| {
-                items.iter().any(|(_, i)| matches!(i, Item::Fn { name, is_test: false, .. } if name == "main"))
-            });
-            compile(&file, !has_main, &opt);
+            compile(&file, !has_main(&file), &opt);
             if opt.json {
                 println!("{{\"ok\":true,\"errors\":[]}}");
             }

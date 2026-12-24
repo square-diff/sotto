@@ -1,0 +1,6 @@
+// error: nothing calls `main`
+fn main(io: Console)
+  requires 1 < 2
+{
+  io.print("")
+}

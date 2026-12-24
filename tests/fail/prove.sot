@@ -1,0 +1,8 @@
+// error: cannot prove this
+fn main(io: Console) {
+  let args = [1, 2, 3]
+  for i in 0..args.len() + 1 {
+    prove i < args.len()
+    io.print("{args[i]}")
+  }
+}

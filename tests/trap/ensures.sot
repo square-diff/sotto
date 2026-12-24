@@ -1,0 +1,9 @@
+// trap: this return breaks an `ensures`, from tests/trap/ensures.sot:3
+fn next(x: int, y: int) -> int
+  ensures result > y
+{
+  return x + 1
+}
+fn main(io: Console) {
+  io.print("{next(1, 5)}")
+}
