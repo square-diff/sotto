@@ -268,6 +268,8 @@ pub struct Gen<'a> {
     keep_old: bool,
     /// Arrays that a surrounding loop already made its own.
     unique: Vec<String>,
+    /// The entry of a map that the next `m[k] = v` fills again; null when the key was missing.
+    slot: Option<String>,
     /// The function being generated, how many parameters it names, and their values at the start.
     current: usize,
     shown: usize,
@@ -413,6 +415,7 @@ pub fn generate(mods: &[Module], testing: bool, doubt: bool, limits: &Limits) ->
         needs_old: false,
         keep_old: true,
         unique: vec![],
+        slot: None,
         current: 0,
         shown: 0,
         old: vec![],
@@ -2103,10 +2106,46 @@ impl<'a> Gen<'a> {
     /// Runs statements in the current scope. True when the end cannot be reached.
     fn statements(&mut self, b: &Block) -> bool {
         let mut ended = false;
-        for s in b {
+        let mut slots = HashMap::new();
+        for (i, s) in b.iter().enumerate() {
+            self.slot = slots.remove(&i);
             ended |= self.statement(s);
+            if let Some((at, m, k)) = stored_back(b, i) {
+                if let Some(slot) = self.lend(s, m, k) {
+                    slots.insert(at, slot);
+                }
+            }
         }
         ended
+    }
+
+    /// After `var v = m[k] ?? ...`, makes `v` the only holder of its value, so that changing it copies nothing.
+    /// The entry is left dangling until `m[k] = v`; `stored_back` has made sure that nobody looks.
+    fn lend(&mut self, s: &St, m: &E, k: &E) -> Option<String> {
+        let (kt, vt) = match self.peek_type(m)? {
+            Map(kt, vt) => (kt, vt),
+            _ => return None,
+        };
+        let same = matches!(&s.k, Sk::Let { name, .. } if self.local(name).map_or(false, |v| v.ty == *vt));
+        if !same || !self.counted(&vt) || !self.local(root(m)?)?.mutable {
+            return None;
+        }
+        let slot = self.fresh();
+        let ct = self.ctype(&vt);
+        self.put(format!("{} *{} = 0;", ct, slot));
+        self.open();
+        // The key was already checked and reported in the `var`.
+        let checks = self.checks.len();
+        let key = self.expect(k, &kt);
+        self.checks.truncate(checks);
+        let (c, t) = match (key, self.place(m)) {
+            (Ok(k), Ok(t)) => (k.c, t),
+            _ => unreachable!("the `var` has already read this"),
+        };
+        let (id, drop) = (self.id(&t.1), self.release(&vt, &format!("*{}", slot)));
+        self.put(format!("{0} = {1}_unique({0}); {2} = {1}_get({0}, {3}); if ({2}) {{ {4} }}", t.0, id, slot, c, drop));
+        self.close(false);
+        Some(slot)
     }
 
     fn block(&mut self, b: &Block, is_loop: bool) -> (bool, bool) {
@@ -2725,6 +2764,7 @@ impl<'a> Gen<'a> {
     }
 
     fn assign(&mut self, place: &E, op: Option<&'static str>, e: &E) -> R<()> {
+        let slot = self.slot.take();
         if let Ex::Index(b, k) = &place.k {
             if let Some(Map(kt, vt)) = self.peek_type(b) {
                 if op.is_some() {
@@ -2737,6 +2777,9 @@ impl<'a> Gen<'a> {
                 let k = self.own(k);
                 let (c, t, at) = self.place(b)?;
                 let (k, v) = (self.take(&k), self.take(&v));
+                if let Some(slot) = slot {
+                    self.put(format!("if ({0}) {{ *{0} = {1}; {2} }} else", slot, v, self.release(&kt, &k)));
+                }
                 self.put(format!("{0} = {1}_set({0}, {2}, {3});", c, self.id(&t), k, v));
                 self.forget(b, &at, &t);
                 return Ok(());
@@ -4434,6 +4477,61 @@ fn same_place(a: &E, b: &E) -> bool {
         (Ex::Field(a, n), Ex::Field(b, m)) => n == m && same_place(a, b),
         _ => false,
     }
+}
+
+/// Whether two expressions are the same key, made without a call, which could give something else the second time.
+fn same_key(a: &E, b: &E) -> bool {
+    match (&a.k, &b.k) {
+        (Ex::Var(a), Ex::Var(b)) => a == b,
+        (Ex::Int(a), Ex::Int(b)) => a == b,
+        (Ex::Str(a), Ex::Str(b)) => a == b,
+        (Ex::Field(a, n), Ex::Field(b, m)) => n == m && same_key(a, b),
+        (Ex::Index(a, i), Ex::Index(b, j)) => same_key(a, b) && same_key(i, j),
+        (Ex::Bin(o, a, x), Ex::Bin(p, b, y)) => o == p && same_key(a, b) && same_key(x, y),
+        (Ex::Interp(a), Ex::Interp(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_key(a, b)),
+        _ => false,
+    }
+}
+
+/// For `var v = m[k] ?? ...` at `i`: the later `m[k] = v` in the same block, with `m` and `k`, if every path
+/// gets there and nothing on the way reads `m`, changes `k` or gives either name a new meaning.
+fn stored_back(b: &Block, i: usize) -> Option<(usize, &E, &E)> {
+    let (v, m, k) = match &b[i].k {
+        Sk::Let { mutable: true, name, e: E { k: Ex::Else(a, _), .. }, .. } => match &a.k {
+            Ex::Index(m, k) => (name, m, k),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let at = i + 1 + b[i + 1..].iter().position(|s| matches!(&s.k, Sk::Assign { place: E { k: Ex::Index(n, l), .. }, op: None, e }
+        if is_var(e, v) && same_place(m, n) && same_key(k, l)))?;
+    let map = root(m)?;
+    if map == v || mentions(k, v) || mentions(k, map) {
+        return None;
+    }
+    let mut ok = true;
+    for s in &b[i + 1..at] {
+        // `break` and `continue` in the body of a loop stay inside it.
+        let body = match &s.k {
+            Sk::While(.., b) | Sk::Range(.., b) | Sk::For(.., b) => &b[..],
+            _ => &[],
+        };
+        let mut inside = 0;
+        body.iter().for_each(|s| walk(&Node::S(s), &mut |n| inside += leaves_loop(n) as usize));
+        let mut all = 0;
+        walk(&Node::S(s), &mut |n| {
+            all += leaves_loop(n) as usize;
+            ok &= !matches!(n, Node::S(St { k: Sk::Return(_), .. }) | Node::E(E { k: Ex::Try(_), .. }));
+            ok &= !matches!(n, Node::E(E { k: Ex::Var(x), .. }) if x == map);
+            ok &= !changes(n).iter().any(|x| mentions(k, x));
+        });
+        ok &= all == inside;
+        ok &= !matches!(&s.k, Sk::Let { name, .. } if name == map || mentions(k, name));
+    }
+    if ok { Some((at, &**m, &**k)) } else { None }
+}
+fn leaves_loop(n: &Node) -> bool {
+    matches!(n, Node::S(St { k: Sk::Break | Sk::Continue, .. }))
 }
 
 #[derive(Clone, Copy)]

@@ -1,0 +1,28 @@
+// Copying the value on every change would take minutes, and a test may run for 10 seconds.
+struct Log { lines: [str: [int]] }
+
+test "a list in a map grows in place" {
+  var m: [str: [int]] = [:]
+  for i in 0..1000000 {
+    var v = m["k"] ?? []
+    v.push(i)
+    m["k"] = v
+  }
+  assert (m["k"] ?? []).len() == 1000000
+}
+test "also in a struct, in a nested map, and as text" {
+  var log = Log(lines: [:])
+  var deep: [int: [int: str]] = [:]
+  for i in 0..1000000 {
+    var v = log.lines["k"] ?? []
+    v.push(i)
+    log.lines["k"] = v
+    var inner = deep[1] ?? [:]
+    var s = inner[2] ?? ""
+    s += "x"
+    inner[2] = s
+    deep[1] = inner
+  }
+  assert (log.lines["k"] ?? []).len() == 1000000
+  assert ((deep[1] ?? [:])[2] ?? "").len() == 1000000
+}

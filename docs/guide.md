@@ -59,7 +59,7 @@ test "hash" { assert sha.hash("abc").starts_with("ba7816bf") }
   `str(1.0)` is `1.0`; use `fixed(x, 2)` for a set number of decimals.
 - Struct literal: `Item(name: "x", ...)`, all fields named. Enum value: `Shape.Rect(1.0, 2.0)`. Pattern: `Rect(w, h)`.
 - `m[k]` on a map is `V?`. Unwrap with `??`. There is no `m[k] += 1`. To change a stored value:
-  `var v = m[k] ?? []`, change `v`, then `m[k] = v`.
+  `var v = m[k] ?? []`, change `v`, then `m[k] = v`. That copies nothing if, in between, `m` is not used and there is no `?`, `return`, or `break` out of the block.
 - `xs.push(v)`, `xs.pop()`, `xs.sort()`, `xs.sort_by(f)`, `m.remove(k)` and `f(mut x)` must stand alone: a whole
   statement, or the whole right side of `let`, `=`, `return` or `match` (a trailing `?` or `??` is fine), never inside a larger expression.
 - Results and other values (except from `pop` and `remove`) cannot be ignored: `f()?`, `match`, `f() ?? ...`, or `let _ = f()`.

@@ -218,6 +218,12 @@ Changes made through a `mut` parameter are visible to the caller at once, whatev
 - `[T]`: `len()`, `push(v)`, `pop() -> T?`, `sort()` (ascending, for `int float str`, never secrets), `sort_by(before)`; `join(sep) -> str` for `[str]`
 - `[K: V]`: `len()`, `has(k)`, `keys() -> [K]`, `remove(k) -> V?`; `m[k] = v` inserts or replaces, and a replaced key keeps its position
 
+A value in a map is changed by reading it, changing the copy and storing it: `var v = m[k] ?? []`, `v.push(x)`, `m[k] = v`. The compiler does this in place, without copying the value, when all of these hold. Otherwise the result is the same, but each round copies the value.
+
+- The `var` and the store are in the same block, and the map is a variable or a field of one.
+- Both write the key the same way, without a call in it: `m[word]`, `m[p.name]`, `m["{a}-{b}"]`. For `m[s.lower()]`, use a `let` first.
+- Between them nothing mentions the variable that holds the map or changes the key, and nothing can leave: no `return`, no `?`, and no `break` or `continue` but in a loop of its own.
+
 `xs.sort_by(before)` takes the name of a function, `before` or `alias.before`, with two parameters of the element type and the result `bool`: whether `a` goes before `b`. It cannot have a `requires`, and the elements cannot hold a capability. Equal elements keep their order. If the function contradicts itself, the order is unspecified, but no element is lost.
 
 ## 8. Capabilities

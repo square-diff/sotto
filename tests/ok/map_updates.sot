@@ -1,0 +1,187 @@
+// `var v = m[k] ?? ...`, a change, `m[k] = v` works in place. Nobody may be able to tell.
+struct Bag { items: [int], name: str }
+struct Shop { bags: [str: Bag], seen: int }
+enum Tree { Leaf, Node([int]) }
+
+fn show(m: [str: [int]]) -> str {
+  var out: [str] = []
+  for k, v in m {
+    var nums: [str] = []
+    for n in v { nums.push(str(n)) }
+    out.push("{k}:{nums.join(",")}")
+  }
+  return out.join(" ")
+}
+
+fn add(m: mut [str: [int]], k: str, n: int) {
+  var v = m[k] ?? []
+  v.push(n)
+  m[k] = v
+}
+fn known(m: mut [str: [int]], k: str, n: int) -> bool {
+  var v = m[k] ?? return false
+  v[0] = n
+  m[k] = v
+  return true
+}
+fn parsed(m: mut [str: [int]], text: str) -> void! {
+  var v = m["a"] ?? []
+  v.push(100)
+  v.push(parse_int(text) ?? return err("no number"))
+  m["a"] = v
+  return ok()
+}
+fn tried(m: mut [str: [int]], r: int!) -> void! {
+  var v = m["a"] ?? []
+  v.push(100)
+  v.push(r?)
+  m["a"] = v
+  return ok()
+}
+fn restock(s: mut Shop, k: str, n: int) {
+  var b = s.bags[k] ?? Bag(items: [], name: k)
+  b.items.push(n)
+  b.name += "!"
+  s.bags[k] = b
+  s.seen += 1
+}
+fn count(s: mut Shop) -> int {
+  s.seen += 1
+  return (s.bags["x"] ?? Bag(items: [], name: "")).items.len()
+}
+fn clear(m: mut [str: [int]]) { m = [:] }
+
+fn main(io: Console) {
+  var m: [str: [int]] = ["a": [1], "b": [2]]
+  let before = m
+  let held = m["a"] ?? []
+  add(mut m, "a", 10)
+  add(mut m, "c", 30)
+  add(mut m, "a", 11)
+  io.print("{show(m)} | {show(before)} | {held.len()}")
+  let yes = known(mut m, "b", 7)
+  let no = known(mut m, "q", 7)
+  io.print("{yes} {no} {show(m)}")
+
+  // Ways out in the middle leave the map as it was.
+  let r1 = parsed(mut m, "x")
+  let r2 = tried(mut m, err("e"))
+  match r1 { ok => io.print("?"), err(e) => io.print(e) }
+  match r2 { ok => io.print("?"), err(e) => io.print(e) }
+  for i in 0..3 {
+    var v = m["a"] ?? []
+    v.push(1000 + i)
+    if i == 0 { continue }
+    if i == 2 { break }
+    m["a"] = v
+  }
+  io.print(show(m))
+
+  // A loop of its own may use `break`.
+  var some_left = m["b"] ?? []
+  for i in 0..9 {
+    if i == 1 { continue }
+    if i == 3 { break }
+    some_left.push(i)
+  }
+  m["b"] = some_left
+  // Changing `v` afterwards does not reach the map.
+  some_left.push(99)
+  io.print("{show(m)} | {some_left.len()}")
+
+  // The map or the key is used on the way.
+  var v1 = m["b"] ?? []
+  v1.push(5)
+  io.print(show(m))
+  m["b"] = v1
+  var k = "b"
+  var v2 = m[k] ?? []
+  v2.push(6)
+  k = "d"
+  m[k] = v2
+  io.print(show(m))
+  var v3 = m["b"] ?? []
+  v3.push(8)
+  clear(mut m)
+  m["b"] = v3
+  io.print(show(m))
+
+  // Going over the map that changes.
+  m["z"] = [26]
+  for key, old in m {
+    var v = m[key] ?? []
+    v.push(old.len())
+    v[0] = -1
+    m[key] = v
+    io.print("{key} {old[0]} {old.len()}")
+  }
+  io.print(show(m))
+
+  // Names that mean something else by the time of the store.
+  var words = ["a": "b", "b": "c"]
+  let x = "a"
+  if true {
+    var x = words[x] ?? ""
+    x += "!"
+    words[x] = x
+  }
+  if true {
+    var w = words["a"] ?? ""
+    var words = ["a": "inner"]
+    w += "?"
+    words["a"] = w
+    io.print("{words["a"] ?? ""}")
+  }
+  for a, b in words { io.print("{a}={b}") }
+
+  // A new value, and keys of every form.
+  let keys = ["p", "q"]
+  for i in 0..4 {
+    var v = m[keys[i % 2]] ?? []
+    if i == 2 { v = [7, 7] }
+    v.push(i)
+    m[keys[i % 2]] = v
+    var w = m["{keys[0]}-{i / 2}"] ?? []
+    w.push(i)
+    m["{keys[0]}-{i / 2}"] = w
+  }
+  io.print(show(m))
+
+  // Other kinds of values.
+  var s = Shop(bags: [:], seen: 0)
+  restock(mut s, "x", 1)
+  let copy = s
+  restock(mut s, "x", 2)
+  var bag = s.bags["x"] ?? Bag(items: [], name: "")
+  bag.items.push(3)
+  let n = count(mut s)
+  s.bags["x"] = bag
+  let after = count(mut s)
+  io.print("{(copy.bags["x"] ?? bag).name} {bag.name} {n} {after} {s.seen}")
+  var deep: [int: [str: [int]]] = [:]
+  for i in 0..6 {
+    var inner = deep[i % 2] ?? [:]
+    var v = inner["k"] ?? []
+    v.push(i)
+    inner["k"] = v
+    deep[i % 2] = inner
+  }
+  io.print("{show(deep[0] ?? [:])} {show(deep[1] ?? [:])}")
+  var trees = ["t": Tree.Node([1])]
+  var t = trees["t"] ?? Tree.Leaf
+  t = Tree.Leaf
+  trees["t"] = t
+  io.print("{trees["t"] == some(Tree.Leaf)}")
+  var maybe: [int: [int]?] = [1: some([1]), 2: none]
+  var o = maybe[1] ?? none
+  o = some([2, 3])
+  maybe[1] = o
+  io.print("{maybe[1] == some(some([2, 3]))} {maybe.len()}")
+  var pins: [str: secret str] = [:]
+  for c in ["12", "34"] {
+    var pin = pins["me"] ?? ""
+    pin += c
+    pins["me"] = pin
+  }
+  io.print("{(pins["me"] ?? "").len()}")
+}
