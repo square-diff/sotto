@@ -1,0 +1,48 @@
+// The compiler adds this module to programs that use `Run`. `run.start` calls the function here,
+// and `Exit` is known everywhere.
+
+struct Exit { status: int, output: str, errors: str }
+struct Start { program: str, args: [str], input: str, env: [str: str] }
+
+fn start(run: Run, args: [str], input: str) -> Exit! {
+  let raw = run.raw_start(args, input)?
+  return ok(Exit(status: parse_int(raw[0]) ?? 0, output: raw[1], errors: raw[2]))
+}
+
+// The next two only work in a `test`, where a `Run` never starts anything.
+
+fn reply(run: Run, r: Exit!) {
+  match r {
+    ok(r) => run.raw_reply([str(r.status), r.output, r.errors])
+    err(why, kind) => run.raw_reply([why, kind_number(kind)])
+  }
+}
+
+fn kind_number(kind: ErrorKind) -> str {
+  match kind {
+    Missing => return "0"
+    Denied => return "1"
+    Exists => return "2"
+    Invalid => return "3"
+    Timeout => return "4"
+    Unreachable => return "5"
+    Other => return "6"
+  }
+}
+
+fn started(run: Run) -> [Start] {
+  let raw = run.raw_started()
+  var all: [Start] = []
+  var i = 0
+  while i + 3 < raw.len() {
+    let args = i + 4 + (parse_int(raw[i + 2]) ?? 0)
+    let next = args + (parse_int(raw[i + 3]) ?? 0)
+    var env: [str: str] = [:]
+    for j in 0..(next - args) / 2 {
+      env[raw[args + 2 * j]] = raw[args + 2 * j + 1]
+    }
+    all.push(Start(program: raw[i], args: raw[i + 4..args], input: raw[i + 1], env: env))
+    i = next
+  }
+  return all
+}

@@ -1,0 +1,33 @@
+// Calls of functions as methods: `x.f(a)` is `f(x, a)`, and `f(mut x, a)` if `f` changes it.
+use "lib/bank.sot" as bank
+struct Point { x: int, y: int, f: fn(int) -> int }
+fn plus(p: Point, q: Point) -> Point { return Point(x: p.x +% q.x, y: p.y +% q.y, f: p.f) }
+fn twice(p: Point) -> Point { return p.plus(p) }
+fn step(p: mut Point) { p.x = p.x +% 1 }
+fn double(n: int) -> int { return n *% 2 }
+
+fn main(io: Console, fs: Files) -> void! {
+  var acc = bank.open("Ann")
+  acc.deposit(500)
+  bank.deposit(mut acc, 20)
+  let left = acc.withdraw(100)?
+  io.print("{left} {acc.balance()} {acc.owner}")
+  var other = bank.open("Bob")
+  acc.move_to(mut other, 50)?
+  io.print("{acc.balance()} {other.balance()}")
+  match acc.withdraw(9999) { ok(_) => io.print("?") err(e) => io.print(e) }
+  acc.save(fs, "log.txt")?
+  io.print(fs.read("log.txt")? + " " + bank.Mood.Bad(3).text() + " " + bank.Mood.Good.text())
+  io.print("{acc.pair("z").len()} {acc.pair(1)[0]}")
+  let p = Point(x: 1, y: 2, f: double)
+  io.print("{p.plus(p).twice().plus(p).x} {p.f(21)}")
+  var all = [p, p]
+  for i in 0..all.len() { all[i].step() }
+  all[1].step()
+  var by = ["a": [p]]
+  var q = by["a"] ?? []
+  q[0].step()
+  by["a"] = q
+  io.print("{all[0].x} {all[1].x} {p.x} {(by["a"] ?? [])[0].x}")
+  return ok()
+}

@@ -59,7 +59,8 @@ Sotto 0.8.0
 Options, before the file:
   --allow Console,Files=dir       refuse a program that asks for anything else;
                                   `Files=dir` confines it to that directory, and
-                                  `Net=host` to that host; give more with commas
+                                  `Net=host` to that host, and `Run=git` lets it
+                                  start only that program; give more with commas
   --doubt                         keep the checks that were proved, in case the
                                   prover is wrong
   --json                          errors, tests, proofs, audits and differences as JSON
@@ -69,8 +70,10 @@ const STD: &[(&str, &str)] = &[
     ("std/base64", include_str!("../std/base64.sot")),
     ("std/csv", include_str!("../std/csv.sot")),
     (gen::HTTP, include_str!("../std/http.sot")),
+    (gen::RUN, include_str!("../std/run.sot")),
     ("std/json", include_str!("../std/json.sot")),
     ("std/lines", include_str!("../std/lines.sot")),
+    ("std/regex", include_str!("../std/regex.sot")),
     ("std/sha256", include_str!("../std/sha256.sot")),
     ("std/time", include_str!("../std/time.sot")),
 ];
@@ -269,14 +272,18 @@ fn parse_allow(list: &str) -> (Vec<Cap>, Limits) {
             _ if cap == Cap::Net && caps.contains(&cap) && d.is_some() == limits.hosts.is_empty() => {
                 die("--allow: give either `Net` or `Net=host`, not both")
             }
+            _ if cap == Cap::Run && caps.contains(&cap) && d.is_some() == limits.programs.is_empty() => {
+                die("--allow: give either `Run` or `Run=program`, not both")
+            }
             Some("") => die(format!("--allow: `{}=` needs a value", name)),
             None => {}
             Some(d) if cap == Cap::Net => limits.hosts.push(d.to_string()),
+            Some(d) if cap == Cap::Run => limits.programs.push(d.to_string()),
             Some(d) if cap == Cap::Files => match std::fs::canonicalize(d) {
                 Ok(p) if p.is_dir() => limits.files = Some(p.into_os_string().into_string().unwrap_or_else(|_| die("--allow: directory name is not UTF-8"))),
                 _ => die(format!("--allow: `{}` is not a directory", d)),
             },
-            _ => die("--allow: only `Files` takes a directory, and only `Net` a host"),
+            _ => die("--allow: only `Files` takes a directory, `Net` a host and `Run` a program"),
         }
         caps.push(cap);
     }
@@ -288,10 +295,14 @@ fn compile(file: &str, testing: bool, opt: &Options) -> (Sources, Output) {
     if let Err(e) = src.load(Path::new(file), None, Pos { file: usize::MAX, line: 1, col: 1 }) {
         show_errors(&src, file, &e, opt.json);
     }
-    if src.text.iter().any(|t| [&b"Net"[..], b"Response", b"Request"].iter().any(|w| t.windows(w.len()).any(|x| x == *w))) {
-        let (_, text) = STD.iter().find(|s| s.0 == gen::HTTP).unwrap();
-        if let Err(e) = src.load(Path::new(gen::HTTP), Some(text), Pos { file: 0, line: 1, col: 1 }) {
-            show_errors(&src, file, &e, opt.json);
+    for (module, cap) in [(gen::HTTP, "Net"), (gen::RUN, "Run")] {
+        let known = || gen::EVERYWHERE.iter().filter(|e| e.1 == module).map(|e| e.0).chain([cap]);
+        let mut words = src.text.iter().flat_map(|t| t.split(|c| !c.is_ascii_alphanumeric() && *c != b'_'));
+        if words.any(|w| known().any(|k| k.as_bytes() == w)) {
+            let (_, text) = STD.iter().find(|s| s.0 == module).unwrap();
+            if let Err(e) = src.load(Path::new(module), Some(text), Pos { file: 0, line: 1, col: 1 }) {
+                show_errors(&src, file, &e, opt.json);
+            }
         }
     }
     match gen::generate(&src.mods, testing, opt.doubt, opt.quick, &opt.limits) {

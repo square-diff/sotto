@@ -1,0 +1,697 @@
+// Regular expressions, as in Python or JavaScript. A search follows all ways to match at the same time and
+// never goes back, so its time is at most the length of the text times that of the pattern, whatever they are.
+
+struct Regex { private code: [Step], private sets: [Set], private groups: int, private first: [bool] }
+
+// `groups[0]` is all of it, `groups[1]` the first group; `none` for a group that took no part.
+struct Match { start: int, end: int, text: str, groups: [str?] }
+
+// ---- using one
+
+// Whether it matches anywhere. For the whole text write `^...$`.
+fn matches(re: Regex, s: str) -> bool {
+  var m = machine(re, 0)
+  let found = search(re, s, 0, mut m)
+  return found
+}
+
+fn find(re: Regex, s: str) -> Match? {
+  var m = machine(re, 2 * re.groups)
+  let found = search(re, s, 0, mut m)
+  return if found { some(taken(s, m.best)) } else { none }
+}
+
+// All matches, from left to right, that do not overlap.
+fn find_all(re: Regex, s: str) -> [Match] {
+  var all: [Match] = []
+  for at in places(re, s, re.groups) { all.push(taken(s, at)) }
+  return all
+}
+
+// In `with`, `$1` is the first group, `$0` the whole match and `$$` a dollar.
+fn replace(re: Regex, s: str, with: str) -> str {
+  var parts: [str] = []    // text, then the number of a group as text, then text, ...
+  var part = ""
+  var i = 0
+  while i < with.len() {
+    let next = if i + 1 < with.len() { with[i + 1] } else { 0 }
+    if with[i] == '$' && next >= '0' && next <= '9' {
+      if next - '0' >= re.groups { panic("the pattern has no group ${byte(next)}") }
+      parts.push(part)
+      parts.push(byte(next))
+      part = ""
+      i += 2
+    } else {
+      part += byte(with[i])
+      i += if with[i] == '$' && next == '$' { 2 } else { 1 }
+    }
+  }
+  parts.push(part)
+  var out = ""
+  var end = 0
+  for at in places(re, s, if parts.len() > 1 { re.groups } else { 1 }) {
+    out += s[end..at[0]]
+    for j in 0..parts.len() {
+      if j % 2 == 0 {
+        out += parts[j]
+      } else {
+        let g = 2 * (parts[j][0] - '0')
+        if at[g] >= 0 && at[g + 1] >= 0 { out += s[at[g]..at[g + 1]] }
+      }
+    }
+    end = at[1]
+  }
+  return out + s[end..s.len()]
+}
+
+// The text between the matches.
+fn split(re: Regex, s: str) -> [str] {
+  var all: [str] = []
+  var end = 0
+  for at in places(re, s, 1) {
+    all.push(s[end..at[0]])
+    end = at[1]
+  }
+  all.push(s[end..s.len()])
+  return all
+}
+
+private fn taken(s: str, at: [int]) -> Match {
+  var groups: [str?] = []
+  for g in 0..at.len() / 2 {
+    let took = at[2 * g] >= 0 && at[2 * g + 1] >= 0
+    groups.push(if took { some(s[at[2 * g]..at[2 * g + 1]]) } else { none })
+  }
+  return Match(start: at[0], end: at[1], text: s[at[0]..at[1]], groups: groups)
+}
+
+private fn places(re: Regex, s: str, groups: int) -> [[int]] {
+  var all: [[int]] = []
+  var m = machine(re, 2 * groups)
+  var from = 0
+  while from <= s.len() {
+    let found = search(re, s, from, mut m)
+    if !found { break }
+    all.push(m.best)
+    from = m.best[1]
+    // After an empty match, go on behind the next character.
+    if m.best[0] == from { from += if from < s.len() { size_at(s, from) } else { 1 } }
+  }
+  return all
+}
+
+// ---- characters. A byte that is not UTF-8 counts as one, above all others.
+
+const BROKEN = 0x110000
+const LAST = 0x1100ff
+
+private fn size_at(s: str, i: int) -> int requires 0 <= i && i < s.len() {
+  let c = s[i]
+  if c < 0xc2 || c > 0xf4 { return 1 }
+  let n = if c < 0xe0 { 2 } else { if c < 0xf0 { 3 } else { 4 } }
+  if i + n > s.len() { return 1 }
+  for j in i + 1..i + n {
+    if s[j] & 0xc0 != 0x80 { return 1 }
+  }
+  let d = s[i + 1]
+  if c == 0xe0 && d < 0xa0 || c == 0xed && d > 0x9f || c == 0xf0 && d < 0x90 || c == 0xf4 && d > 0x8f { return 1 }
+  return n
+}
+
+private fn char_at(s: str, i: int, size: int) -> int requires 0 <= i && size >= 1 && i + size <= s.len() {
+  let c = s[i]
+  if size == 1 { return if c < 0x80 { c } else { BROKEN + c } }
+  var all = c & (0xff >> (size + 1))
+  for j in i + 1..i + size { all = all << 6 | s[j] & 0x3f }
+  return all
+}
+
+private fn is_word(c: int) -> bool {
+  return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'
+}
+
+// `ranges` holds the first and last character of each, in order and apart; `low` answers for those below 128.
+private struct Set { ranges: [int], low: [bool] }
+
+private fn set_of(ranges: [int], not: bool) -> Set {
+  var pairs: [Pair] = []
+  for i in 0..ranges.len() / 2 { pairs.push(Pair(first: ranges[2 * i], last: ranges[2 * i + 1])) }
+  pairs.sort_by(earlier)
+  var out: [int] = []
+  var free = 0    // the first character after all those so far
+  for p in pairs {
+    if not {
+      if p.first > free {
+        out.push(free)
+        out.push(p.first - 1)
+      }
+    } else {
+      if p.last >= free {
+        out.push(max(p.first, free))
+        out.push(p.last)
+      }
+    }
+    free = max(free, p.last + 1)
+  }
+  if not && free <= LAST {
+    out.push(free)
+    out.push(LAST)
+  }
+  var low = [false; 128]
+  for i in 0..out.len() / 2 {
+    for c in out[2 * i]..min(out[2 * i + 1] + 1, 128) { low[c] = true }
+  }
+  return Set(ranges: out, low: low)
+}
+
+private struct Pair { first: int, last: int }
+private fn earlier(a: Pair, b: Pair) -> bool { return a.first < b.first }
+
+private fn has(ranges: [int], c: int) -> bool {
+  var low = 0
+  var high = ranges.len() / 2
+  while low < high {
+    let mid = (low + high) / 2
+    if c > ranges[2 * mid + 1] { low = mid + 1 } else { high = mid }
+  }
+  return 2 * low < ranges.len() && c >= ranges[2 * low]
+}
+
+// ---- reading a pattern
+
+const DEPTH = 200
+const MOST_TIMES = 1000
+const MOST_STEPS = 10000
+
+// What a step does. The first four take a character, the rest none.
+const CHAR = 0    // `a` is the character
+const SET = 1     // `a` is the set
+const ANY = 2
+const DONE = 3
+const FORK = 4    // go on at `a`, and with less right at `b`
+const SAVE = 5    // remember this place as `a`
+const START = 6
+const END = 7
+const LINE_START = 8
+const LINE_END = 9
+const EDGE = 10
+const NO_EDGE = 11
+
+private struct Step { op: int, a: int, b: int }
+private enum Node { Nothing, One(int, int), Row([Node]), Either([Node]), Group(int, Node), Repeat(Node, int, int, bool) }
+private struct Reader { s: str, at: int, sets: [Set], groups: int, fold: bool, lines: bool, dots: bool }
+
+// Flags go first: `(?i)` for any case of the letters a to z, `(?m)` for `^` and `$` at every line, `(?s)` for `.` that also takes a line end.
+fn compile(pattern: str) -> Regex! {
+  var r = Reader(s: pattern, at: 0, sets: [], groups: 1, fold: false, lines: false, dots: false)
+  if pattern.starts_with("(?") {
+    let end = pattern.find(")") ?? 0
+    var known = end > 2
+    for i in 2..max(end, 2) { known = known && (pattern[i] == 'i' || pattern[i] == 'm' || pattern[i] == 's') }
+    if known {
+      let flags = pattern[2..end]
+      r.fold = flags.contains("i")
+      r.lines = flags.contains("m")
+      r.dots = flags.contains("s")
+      r.at = end + 1
+    }
+  }
+  let node = either(mut r, 0)?
+  if r.at < pattern.len() { return bad(r.at, "this `)` closes nothing") }
+  var code: [Step] = []
+  emit(Node.Group(0, node), mut code)?
+  code.push(Step(op: DONE, a: 0, b: 0))
+  return ok(Regex(code: code, sets: r.sets, groups: r.groups, first: first_bytes(code, r.sets)))
+}
+
+private fn bad(at: int, why: str) -> Regex! { return err("bad pattern at byte {at}: {why}", ErrorKind.Invalid) }
+private fn wrong(at: int, why: str) -> Node! { return err("bad pattern at byte {at}: {why}", ErrorKind.Invalid) }
+
+private fn peek(r: Reader, ahead: int) -> int { return if r.at + ahead < r.s.len() { r.s[r.at + ahead] } else { -1 } }
+
+private fn either(r: mut Reader, depth: int) -> Node! {
+  if depth > DEPTH { return wrong(r.at, "it is nested too deeply") }
+  var all: [Node] = []
+  while true {
+    var parts: [Node] = []
+    while r.at < r.s.len() && r.s[r.at] != '|' && r.s[r.at] != ')' {
+      let part = repeated(mut r, depth)?
+      parts.push(part)
+    }
+    all.push(Node.Row(parts))
+    if peek(r, 0) != '|' { break }
+    r.at += 1
+  }
+  return ok(if all.len() == 1 { all[0] } else { Node.Either(all) })
+}
+
+private struct Times { low: int, high: int, size: int }
+
+// Reads `*`, `+`, `?`, `{2}`, `{2,}`, `{,3}` or `{2,3}` if one is next. -1 is without end.
+private fn times(r: Reader) -> Times? {
+  let c = peek(r, 0)
+  if c == '*' { return some(Times(low: 0, high: -1, size: 1)) }
+  if c == '+' { return some(Times(low: 1, high: -1, size: 1)) }
+  if c == '?' { return some(Times(low: 0, high: 1, size: 1)) }
+  if c != '{' { return none }
+  var i = 1
+  while peek(r, i) >= '0' && peek(r, i) <= '9' { i += 1 }
+  let low = r.s[r.at + 1..r.at + i]
+  var high = low
+  if peek(r, i) == ',' {
+    let start = i + 1
+    i = start
+    while peek(r, i) >= '0' && peek(r, i) <= '9' { i += 1 }
+    high = r.s[r.at + start..r.at + i]
+    if low == "" && high == "" { return none }
+  } else {
+    if low == "" { return none }
+  }
+  // Any other `{` stands for itself.
+  if peek(r, i) != '}' { return none }
+  let most = if high == "" { -1 } else { parse_int(high) ?? MOST_TIMES + 1 }
+  return some(Times(low: if low == "" { 0 } else { parse_int(low) ?? MOST_TIMES + 1 }, high: most, size: i + 1))
+}
+
+private fn repeated(r: mut Reader, depth: int) -> Node! {
+  let start = r.at
+  if times(r) != none { return wrong(start, "there is nothing to repeat") }
+  let node = one(mut r, depth)?
+  let t = times(r) ?? return ok(node)
+  if t.low > MOST_TIMES || t.high > MOST_TIMES { return wrong(r.at, "repeat it at most {MOST_TIMES} times") }
+  if t.high >= 0 && t.low > t.high { return wrong(r.at, "the smaller number goes first") }
+  r.at += t.size
+  let lazy = peek(r, 0) == '?'
+  if lazy { r.at += 1 }
+  if times(r) != none { return wrong(r.at, "it is already repeated; put it in `(?:...)` to repeat it again") }
+  return ok(Node.Repeat(node, t.low, t.high, lazy))
+}
+
+private fn one(r: mut Reader, depth: int) -> Node! {
+  let start = r.at
+  let size = size_at(r.s, start)
+  let c = char_at(r.s, start, size)
+  r.at += size
+  if c == '(' {
+    var group = -1
+    if peek(r, 0) == '?' {
+      if peek(r, 1) != ':' { return wrong(start, "only `(...)` and `(?:...)` are supported, and flags like `(?i)` at the very start") }
+      r.at += 2
+    } else {
+      group = r.groups
+      r.groups += 1
+    }
+    let node = either(mut r, depth + 1)?
+    if peek(r, 0) != ')' { return wrong(start, "this `(` is never closed") }
+    r.at += 1
+    return ok(if group < 0 { node } else { Node.Group(group, node) })
+  }
+  if c == '[' {
+    let ranges = class(mut r)?
+    let node = add_set(mut r, ranges, false)
+    return ok(node)
+  }
+  if c == '.' {
+    if r.dots { return ok(Node.One(ANY, 0)) }
+    let node = add_set(mut r, ['\n', '\n'], true)
+    return ok(node)
+  }
+  if c == '^' { return ok(Node.One(if r.lines { LINE_START } else { START }, 0)) }
+  if c == '$' { return ok(Node.One(if r.lines { LINE_END } else { END }, 0)) }
+  if c == '\\' {
+    if peek(r, 0) == 'b' || peek(r, 0) == 'B' {
+      r.at += 1
+      return ok(Node.One(if r.s[r.at - 1] == 'b' { EDGE } else { NO_EDGE }, 0))
+    }
+    let ranges = escape(mut r)?
+    if ranges.len() > 2 || ranges[0] != ranges[1] {
+      let node = add_set(mut r, ranges, false)
+      return ok(node)
+    }
+    let node = letter(mut r, ranges[0])
+    return ok(node)
+  }
+  let node = letter(mut r, c)
+  return ok(node)
+}
+
+private fn letter(r: mut Reader, c: int) -> Node {
+  if r.fold && (c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') { return add_set(mut r, folded([c, c]), false) }
+  return Node.One(CHAR, c)
+}
+
+private fn add_set(r: mut Reader, ranges: [int], not: bool) -> Node {
+  let set = set_of(ranges, not)
+  for i in 0..r.sets.len() {
+    if r.sets[i].ranges == set.ranges { return Node.One(SET, i) }
+  }
+  r.sets.push(set)
+  return Node.One(SET, r.sets.len() - 1)
+}
+
+private fn folded(ranges: [int]) -> [int] {
+  var all = ranges
+  for i in 0..ranges.len() / 2 {
+    let first = ranges[2 * i]
+    let last = ranges[2 * i + 1]
+    if max(first, 'a') <= min(last, 'z') {
+      all.push(max(first, 'a') - 32)
+      all.push(min(last, 'z') - 32)
+    }
+    if max(first, 'A') <= min(last, 'Z') {
+      all.push(max(first, 'A') + 32)
+      all.push(min(last, 'Z') + 32)
+    }
+  }
+  return all
+}
+
+// What follows a `\`, as ranges.
+private fn escape(r: mut Reader) -> [int]! {
+  let at = r.at - 1
+  let c = peek(r, 0)
+  if c < 0 { return err("bad pattern at byte {at}: a `\\` needs something after it", ErrorKind.Invalid) }
+  r.at += 1
+  let kind = c | 32
+  if kind == 'd' || kind == 'w' || kind == 's' {
+    let ranges = if kind == 'd' { ['0', '9'] } else { if kind == 'w' { ['0', '9', 'A', 'Z', '_', '_', 'a', 'z'] } else { [9, 13, ' ', ' '] } }
+    return ok(if c == kind { ranges } else { set_of(ranges, true).ranges })
+  }
+  if c == 'x' {
+    let high = hex(peek(r, 0))
+    let low = hex(peek(r, 1))
+    if high < 0 || low < 0 { return err("bad pattern at byte {at}: `\\x` needs two hex digits", ErrorKind.Invalid) }
+    r.at += 2
+    return ok([16 * high + low, 16 * high + low])
+  }
+  let known = "nrtfv0".find(byte(c)) ?? -1
+  if known >= 0 {
+    let one = "\n\r\t\x0c\x0b\0"[known]
+    return ok([one, one])
+  }
+  if c >= '1' && c <= '9' { return err("bad pattern at byte {at}: a group cannot be matched again with `\\{byte(c)}`", ErrorKind.Invalid) }
+  if is_word(c) || c >= 128 { return err("bad pattern at byte {at}: `\\{byte(c)}` is not known", ErrorKind.Invalid) }
+  return ok([c, c])
+}
+
+private fn hex(c: int) -> int {
+  if c >= '0' && c <= '9' { return c - '0' }
+  let l = c | 32
+  return if c > 0 && l >= 'a' && l <= 'f' { l - 'a' + 10 } else { -1 }
+}
+
+// The rest of `[...]`, as ranges.
+private fn class(r: mut Reader) -> [int]! {
+  let start = r.at - 1
+  let not = peek(r, 0) == '^'
+  if not { r.at += 1 }
+  let begin = r.at
+  var all: [int] = []
+  while true {
+    if r.at >= r.s.len() { return err("bad pattern at byte {start}: this `[` is never closed", ErrorKind.Invalid) }
+    if r.s[r.at] == ']' && r.at > begin { break }
+    let at = r.at
+    if r.s[at] == '[' && peek(r, 1) == ':' { return err("bad pattern at byte {at}: `[:name:]` is not supported; write `a-z`, `\\d` or the like", ErrorKind.Invalid) }
+    let first = member(mut r)?
+    for c in first { all.push(c) }
+    if peek(r, 0) == '-' && peek(r, 1) != ']' && peek(r, 1) >= 0 {
+      r.at += 1
+      let last = member(mut r)?
+      if first.len() != 2 || first[0] != first[1] || last.len() != 2 || last[0] != last[1] || first[0] > last[0] {
+        return err("bad pattern at byte {at}: this range has no start or end, or they are the wrong way round", ErrorKind.Invalid)
+      }
+      all.push(first[0])
+      all.push(last[0])
+    }
+  }
+  r.at += 1
+  if r.fold { all = folded(all) }
+  return ok(if not { set_of(all, true).ranges } else { all })
+}
+
+private fn member(r: mut Reader) -> [int]! {
+  let size = size_at(r.s, r.at)
+  let c = char_at(r.s, r.at, size)
+  r.at += size
+  if c != '\\' { return ok([c, c]) }
+  return escape(mut r)
+}
+
+// ---- turning it into steps
+
+private fn emit(node: Node, code: mut [Step]) -> void! {
+  if code.len() > MOST_STEPS { return err("bad pattern: it is too large with all its repeats", ErrorKind.Invalid) }
+  match node {
+    Nothing => { }
+    One(op, a) => code.push(Step(op: op, a: a, b: 0))
+    Row(all) => {
+      for n in all { emit(n, mut code)? }
+    }
+    Either(all) => {
+      var ends: [int] = []
+      for i in 0..all.len() {
+        let fork = code.len()
+        if i + 1 < all.len() { code.push(Step(op: FORK, a: fork + 1, b: 0)) }
+        emit(all[i], mut code)?
+        if i + 1 < all.len() {
+          ends.push(code.len())
+          code.push(Step(op: FORK, a: 0, b: -1))
+          code[fork].b = code.len()
+        }
+      }
+      for e in ends { code[e].a = code.len() }
+    }
+    Group(n, inner) => {
+      code.push(Step(op: SAVE, a: 2 * n, b: 0))
+      emit(inner, mut code)?
+      code.push(Step(op: SAVE, a: 2 * n + 1, b: 0))
+    }
+    Repeat(inner, low, high, lazy) => {
+      var forks: [int] = []
+      let without_end = high < 0
+      // `x*` is `(x+)?`, which is also right when `x` can be empty.
+      for i in 0..if without_end { max(low, 1) } else { high } {
+        if i >= low {
+          forks.push(code.len())
+          code.push(Step(op: FORK, a: 0, b: 0))
+        }
+        let begin = code.len()
+        emit(inner, mut code)?
+        if code.len() == begin { break }
+        if without_end && i + 1 == max(low, 1) {
+          let next = code.len() + 1
+          code.push(if lazy { Step(op: FORK, a: next, b: begin) } else { Step(op: FORK, a: begin, b: next) })
+        }
+      }
+      for f in forks {
+        if lazy { code[f] = Step(op: FORK, a: code.len(), b: f + 1) } else { code[f] = Step(op: FORK, a: f + 1, b: code.len()) }
+      }
+    }
+  }
+  return ok()
+}
+
+// Which bytes a match can begin with, so that a search can skip the others. Empty if a match can be.
+private fn first_bytes(code: [Step], sets: [Set]) -> [bool] {
+  var first = [false; 256]
+  var seen = [false; code.len()]
+  var todo = [0]
+  while todo.len() > 0 {
+    let pc = todo.pop() ?? 0
+    if pc < 0 || seen[pc] { continue }
+    seen[pc] = true
+    let step = code[pc]
+    if step.op == DONE { return [] }
+    if step.op == FORK {
+      todo.push(step.a)
+      todo.push(step.b)
+    } else {
+      if step.op > DONE { todo.push(pc + 1) }
+    }
+    if step.op <= ANY {
+      for b in 0..256 {
+        // Of a longer character only this much is known here.
+        let can = if b >= 128 { step.op != CHAR || step.a >= 128 } else { step.op == ANY || step.op == CHAR && step.a == b || step.op == SET && sets[step.a].low[b] }
+        if can { first[b] = true }
+      }
+    }
+  }
+  return first
+}
+
+// ---- searching
+
+// Two lists of the ways that are still open, best first: those at this character and those at the next.
+private struct Machine {
+  slots: int        // how many places each way remembers
+  ways: [int]       // the step where each is
+  places: [int]     // what each remembers
+  seen: [int]       // for each step, the last round in which a list got it
+  round: int
+  todo: [int]
+  now: [int]
+  best: [int]
+}
+
+private fn machine(re: Regex, slots: int) -> Machine {
+  let n = re.code.len()
+  return Machine(slots: slots, ways: [0; 2 * n], places: [0; 2 * n * slots], seen: [0; n], round: 0, todo: [], now: [-1; slots], best: [])
+}
+
+// Finds the first match from `from` on, and leaves its places in `m.best`.
+private fn search(re: Regex, s: str, from: int, m: mut Machine) -> bool {
+  let n = re.code.len()
+  let slots = m.slots
+  var at = from
+  var list = 0
+  var count = 0
+  var found = false
+  m.round += 1
+  while true {
+    if count == 0 {
+      if found { break }
+      if re.first.len() == 256 {
+        while at < s.len() && !re.first[s[at]] { at += 1 }
+        if at == s.len() { break }
+      }
+    }
+    if !found {
+      for i in 0..slots { m.now[i] = -1 }
+      let all = follow(re, s, at, 0, list, count, mut m)
+      count = all
+    }
+    let size = if at < s.len() { size_at(s, at) } else { 0 }
+    let c = if at < s.len() { char_at(s, at, size) } else { -1 }
+    m.round += 1
+    let other = n - list
+    var next = 0
+    for w in 0..count {
+      let pc = m.ways[list + w]
+      let step = re.code[pc]
+      if step.op == DONE {
+        found = true
+        if slots == 0 { return true }
+        let start = (list + w) * slots
+        m.best = m.places[start..start + slots]
+        break    // the rest are worse
+      }
+      let takes = if step.op == CHAR { step.a == c } else { if c < 0 { false } else { if step.op == ANY { true } else { if c < 128 { re.sets[step.a].low[c] } else { has(re.sets[step.a].ranges, c) } } } }
+      if takes {
+        for i in 0..slots { m.now[i] = m.places[(list + w) * slots + i] }
+        let all = follow(re, s, at + size, pc + 1, other, next, mut m)
+        next = all
+      }
+    }
+    if at >= s.len() { break }
+    at += size
+    list = other
+    count = next
+  }
+  return found
+}
+
+// Adds a way at step `from` to a list, or all those that it splits into before the next character. Returns how many the list has then.
+private fn follow(re: Regex, s: str, at: int, from: int, list: int, count: int, m: mut Machine) -> int {
+  var n = count
+  m.todo.push(from)
+  while m.todo.len() > 0 {
+    var pc = m.todo.pop() ?? 0
+    if pc < 0 {
+      // Both parts of a fork are done with what the first remembered.
+      let old = m.todo.pop() ?? 0
+      m.now[-pc - 1] = old
+      continue
+    }
+    while m.seen[pc] != m.round {
+      m.seen[pc] = m.round
+      let step = re.code[pc]
+      if step.op <= DONE {
+        m.ways[list + n] = pc
+        for i in 0..m.slots { m.places[(list + n) * m.slots + i] = m.now[i] }
+        n += 1
+        break
+      }
+      if step.op == FORK {
+        if step.b >= 0 { m.todo.push(step.b) }
+        pc = step.a
+        continue
+      }
+      if step.op == SAVE {
+        if step.a < m.slots {
+          m.todo.push(m.now[step.a])
+          m.todo.push(-step.a - 1)
+          m.now[step.a] = at
+        }
+      } else {
+        if !holds(step.op, s, at) { break }
+      }
+      pc += 1
+    }
+  }
+  return n
+}
+
+private fn holds(op: int, s: str, at: int) -> bool requires 0 <= at && at <= s.len() {
+  if op == START { return at == 0 }
+  if op == END { return at == s.len() }
+  if op == LINE_START { return at == 0 || s[at - 1] == '\n' }
+  if op == LINE_END { return at == s.len() || s[at] == '\n' }
+  let before = at > 0 && is_word(s[at - 1])
+  let after = at < s.len() && is_word(s[at])
+  return (before != after) == (op == EDGE)
+}
+
+private fn re(pattern: str) -> Regex { return compile(pattern) ?? panic("compile") }
+private fn all(pattern: str, s: str) -> str {
+  var out: [str] = []
+  for m in find_all(re(pattern), s) { out.push(m.text) }
+  return out.join("|")
+}
+private fn why(pattern: str) -> str {
+  match compile(pattern) {
+    ok(_) => return ""
+    err(why, kind) => {
+      assert kind == ErrorKind.Invalid
+      return why
+    }
+  }
+}
+
+test "find" {
+  let m = find(re("(\\w+)@(\\w+)(\\.org)?"), "to: ann@home, bob") ?? panic("find")
+  assert m == Match(start: 4, end: 12, text: "ann@home", groups: [some("ann@home"), some("ann"), some("home"), none])
+  assert find(re("x"), "abc") == none
+  assert matches(re("^\\d{{4}}-\\d\\d$"), "2026-01") && !matches(re("^\\d{{4}}-\\d\\d$"), "2026-01\n")
+  assert (find(re("a*?b"), "aab") ?? panic("lazy")).text == "aab" && (find(re("a+?"), "aab") ?? panic("lazy")).text == "a"
+  assert (find(re("a|ab"), "ab") ?? panic("first")).text == "a"
+}
+
+test "all matches, replace and split" {
+  assert all("[a-c]+", "abxcab") == "ab|cab" && all("a*", "baac") == "|aa||"
+  assert all("(?m)^\\w+$", "ab\nc d\nef") == "ab|ef" && all("(?i)s[t]", "ST st") == "ST|st"
+  assert replace(re("(\\w+) (\\w+)"), "ab cd, e f", "$2-$1$$") == "cd-ab$, f-e$"
+  assert replace(re("(x)?y"), "y xy", "[$1$0]") == "[y] [xxy]" && replace(re(""), "é", ".") == ".é."
+  assert split(re(",\\s*"), "a, b,,c") == ["a", "b", "", "c"] && split(re("x"), "") == [""]
+}
+
+test "characters, not bytes" {
+  assert all("[à-ü]", "aéüz") == "é|ü" && all("^.{{2}}$", "é€") == "é€"
+  assert all("[^a]", "a€\xffa") == "€|\xff" && all("(?s).", "\xe2\x82\n") == "\xe2|\x82|\n"
+}
+
+test "bad patterns" {
+  assert why("a(b") == "bad pattern at byte 1: this `(` is never closed" && why("a)").contains("closes nothing")
+  assert why("*a").contains("nothing to repeat") && why("a**").contains("already repeated") && why("[a").contains("never closed")
+  assert why("a{{1001}}").contains("at most 1000") && why("((a{{1000}}){{1000}}){{1000}}").contains("too large") && why("a{{3,2}}").contains("smaller")
+  assert why("(?=a)").contains("only") && why("(a)\\1").contains("again") && why("\\q").contains("not known") && why("\\").contains("after it")
+  assert why("[b-a]").contains("wrong way") && why("[[:alpha:]]").contains("[:name:]") && why("a{{x") == "" && why("(?:(?:){{1000}}){{1000}}") == ""
+  var deep = "a"
+  for _ in 0..300 { deep = "({deep})" }
+  assert why(deep).contains("too deeply")
+}
+
+test "patterns that take forever elsewhere" {
+  var s = ""
+  for _ in 0..5000 { s += "a" }
+  assert !matches(re("^(a+)+$"), s + "b") && !matches(re("^(a|a)*$"), s + "b") && !matches(re("(.*)*x"), s)
+}

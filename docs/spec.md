@@ -24,6 +24,7 @@ Its goals, and the mechanism behind each:
 - Identifiers: `[A-Za-z_][A-Za-z0-9_]*`. `_` alone discards a value.
 - Integers: `42`, `1_000`, `0xff`. Floats need digits on both sides of the dot: `1.5`, `2.0e-3`. Byte literals: `'a'` is the int 97.
 - Strings: `"..."` with escapes `\n \t \r \0 \\ \" \' \xHH`. A string may not contain a raw newline. `{expr}` interpolates; strings in `expr` are written `"..."` or `\"...\"`; `{{` and `}}` are literal braces.
+- Raw strings: in `r"..."` every character stands for itself, so there are no escapes and no interpolation. It ends at the next `"`. For text with quotes, put the same number of `#` before and after: `r#"{"id": 1}"#` ends at `"#`. A raw string may not contain a newline either.
 - Keywords: `fn struct enum const use as test let var mut if else while for in match return break continue assert true false secret requires ensures invariant prove`.
 
 ## 2. Types
@@ -43,8 +44,9 @@ Its goals, and the mechanism behind each:
 | `ErrorKind` | built-in enum of error kinds (section 10), unless the module has its own |
 | `secret T` | secret value of any type but a capability; `secret [T]` is the same type as `[secret T]` |
 | `Name` | struct or enum; `alias.Name` from an imported module |
-| `Console Files Net Env Clock Random Declassify` | capabilities (section 8) |
+| `Console Files Net Run Env Clock Random Declassify` | capabilities (section 8) |
 | `Response Request` | structs that go with `Net`, unless the module has its own |
+| `Exit Start` | structs that go with `Run`, unless the module has its own |
 
 `secret` binds tighter than `?` and `!`: `secret str?` is an optional secret string.
 
@@ -80,12 +82,13 @@ Module files must live in or below the directory of the file being compiled.
 |---|---|
 | `Files` | confined, as if by `only`, to an empty directory that is removed after the run |
 | `Net` | never connects. `net.reply(r)` adds a `Response!` to the replies; each request takes the next one, `ok` or `err`, and stops the test if there is none. All other rules of `Net` apply, and a request that they refuse takes no reply. Each redirect that `get` follows takes one. `net.sent()` gives the requests that took a reply, as `[Request]` with `Request { method: str, url: str, headers: [str: str], body: str }`. Header names are in lower case, and those of `with_header` are included. |
+| `Run` | never starts anything, on any system. `run.reply(r)` adds an `Exit!` to the replies, which each `start` takes in order, as with `Net`. `only` takes any name. `run.started()` gives what took a reply, as `[Start]` with `Start { program: str, args: [str], input: str, env: [str: str] }`. |
 | `Clock` | stands still, except that `sleep` moves it at once. `now()` starts at 2026-01-01 00:00 UTC, `ticks()` at 0. |
 | `Console` | `io.printed()` gives what `print` and `write` have written so far. Reading finds the end of the input. |
 | `Env` | has no variables and no arguments but those from `env.set(name, value)` and `env.set_args([str])` |
 | `Random`, `Declassify` | as in a program |
 
-`reply`, `sent`, `printed`, `set` and `set_args` are errors anywhere but directly in the body of a `test`. On macOS the kernel also keeps a test from the network and from files outside its directory.
+`reply`, `sent`, `started`, `printed`, `set` and `set_args` are errors anywhere but directly in the body of a `test`. On macOS the kernel also keeps a test from the network and from files outside its directory.
 
 Declarations may appear in any order. Fields and variants are separated by commas or newlines. Every top-level name in a module must be unique, and may not reuse a built-in type or function name. A struct may not exceed 64 KB, not counting what its strings, arrays, maps and enums point to. It may not contain itself directly or through `?`, `!` or another struct; go through an array, a map or an enum. Everything in a module can be used by its importers, except what is `private`:
 
@@ -96,6 +99,20 @@ struct Account { owner: str, private balance: int }
 ```
 
 `private` goes before `fn`, `struct`, `enum`, `const` or a field of a struct. Other modules cannot name a private definition, nor read, change or give a private field. So only its own module can make a struct that has one. They can still hold, pass on and compare such values, and `match` on an enum with a private name that a function gave them. Contracts and tests of the module itself see everything. `private` is not a keyword, so it can also be a name.
+
+### Methods
+
+```
+account.deposit(500)            // bank.deposit(mut account, 500)
+io.print(account.owner_text())  // bank.owner_text(account)
+Shape.Circle(2.0).area()        // area(Shape.Circle(2.0))
+```
+
+- `x.f(a)` on a struct or an enum calls the function `f` of the module that defines the type, with `x` as its first argument. It is the same call in every way: the same checks, contracts, proofs and lines in `sotto audit`.
+- `f` is a method if its first parameter has that type, also as `mut` or `secret`. Nothing else has to be declared. A function of another module that takes the type is not one, and `private` functions are methods only inside their module. `ErrorKind` has none.
+- If the first parameter is `mut`, `x` must be a `var` or part of one. It is changed without a `mut` at the call, as with `xs.push(v)`, the call must stand alone, and the other arguments cannot use `x`.
+- A field that holds a function goes before a method of the same name.
+- There are no classes, no inheritance and no interfaces: the type of `x` alone tells which function runs.
 
 ### Generic functions
 
@@ -286,6 +303,7 @@ fn main(io: Console, fs: Files) -> void! { ... }
 | `Console` | `print(s)` adds a newline, `write(s)`, `error(s)` to stderr with a newline, `read_line() -> str?` without the newline, `read_secret() -> secret str?` with terminal echo off |
 | `Files` | `read(p) -> str!`, `read_at(p, from, count) -> str!` up to `count` bytes from byte `from`, `read_secret(p) -> secret str!`, `write(p, s) -> void!`, `append(p, s) -> void!`, `rename(from, to) -> void!`, `remove(p) -> void!` (files only), `make_dir(p) -> void!`, `remove_dir(p) -> void!` (empty only), `exists(p) -> bool`, `is_file(p) -> bool`, `is_dir(p) -> bool`, `is_link(p) -> bool`, `size(p) -> int!` in bytes (files only), `modified(p) -> int!` Unix time in ms, `list(p) -> [str]!` sorted bare names, `only(dir) -> Files!`, `readonly() -> Files` |
 | `Net` | `get(url) -> Response!`, `send(method, url, headers, body) -> Response!`, `get_all(urls) -> [Response!]`, `send_all(requests) -> [Response!]`, `only(host) -> Net!`, `none() -> Net`, `timeout(ms) -> Net`, `with_header(name, value, d) -> Net!` |
+| `Run` | `start(args, input) -> Exit!`, `only(program) -> Run!`, `with_env(name, value) -> Run!`, `timeout(ms) -> Run`; macOS only |
 | `Env` | `args() -> [str]` without the program name, `get(name) -> str?`, `secret(name) -> secret str?`, `only(names) -> Env` |
 | `Clock` | `now() -> int` Unix time in ms, `ticks() -> int` monotonic ns, `sleep(ms)`, which returns at once when `ms` is not above 0 |
 | `Random` | `int(lo, hi) -> int` with both ends included, `bytes(n) -> secret str`; from the operating system's secure generator |
@@ -334,13 +352,40 @@ A literal name like that is a compile error, and one that is worked out at run t
 
 `std/time` has `text`, `day_text`, `parse`, `day`, `date`, `days_in` and the constants `SECOND`, `MINUTE`, `HOUR` and `DAY`. All of it is UTC: there are no time zones, except that `parse` takes an offset like `+02:00`. A time without `Z` or an offset is an error. Years outside 0 to 9999 have a sign and at least six digits in `text`, and `parse` does not read them.
 
-Bad input gives an error of the kind `Invalid` in all three.
+`std/regex` has `compile(pattern) -> Regex!`, `matches`, `find`, `find_all`, `replace` and `split`. `Match { start: int, end: int, text: str, groups: [str?] }` has places in bytes; `groups[0]` is the whole match.
+
+- It knows `. [a-z] [^a-z] \d \w \s \D \W \S \b \B ^ $ | (...) (?:...) * + ? {2} {2,} {,3} {2,3}`, each repeat also lazy with a `?` after it, `\n \r \t \f \v \0 \x41`, and `\` before punctuation. `(?i)`, `(?m)` and `(?s)`, or several as `(?im)`, may stand at the very start.
+- Of several matches the leftmost wins, then the one that Perl and Python prefer. `$` without `(?m)` is only the very end, not before a last `\n`. After an empty match a search goes on one character later.
+- It works on UTF-8 characters. A byte that is not UTF-8 counts as one character. `\d`, `\w`, `\s`, `\b` and `(?i)` know only ASCII.
+- There is no lookaround, no `\1`, no named groups. They are errors, and so are over 1,000 repeats, over 200 groups inside each other, and a pattern of over 10,000 steps.
+- One search takes at most time in proportion to the length of the text times that of the pattern, so no text can make it hang. `find_all`, `replace` and `split` search again after each match, which can take the square of the length, for example with `a.*b|a` on many `a` and no `b`. If others choose the pattern, limit its length and that of the text.
+- `replace` puts in `$0` to `$9` and `$$`; a group that the pattern does not have is a trap.
+
+Bad input gives an error of the kind `Invalid` in all four.
 
 `std/lines` has `open(path) -> Lines` and `next(fs, mut file) -> str?!`, which gives the next line without its `\n` or `\r\n`, and `none` after the last. It holds 256 KB and the current line in memory. `open` reads nothing, so a missing file shows at the first `next`.
 
+### Programs
+
+`Run` starts other programs. It works only on macOS, where the kernel confines them. Elsewhere, and in a program that already runs in a sandbox, `only` and `start` give an error of the kind `Denied`.
+
+- `only(program)` gives a `Run` for one program: a name that is looked up in `PATH`, or a full path. It can only narrow. `start` needs a `Run` with one program. `--allow Run=git` limits the whole program, and may be given for several: `Run=git,Run=sh`.
+- `start(args, input)` waits for the program to end and gives `Exit { status: int, output: str, errors: str }`. Any status is `ok`; 128 and more can mean that a signal ended it. No shell reads the arguments. They cannot be secret, because other programs can see them.
+- Its environment has only what `with_env(name, value)` added, not even `PATH` or `HOME`. Names that begin with `DYLD_` are refused.
+- It starts in the directory of `--allow Files=dir`, in the current one if `main` takes `Files` without that, and in `/` if `main` does not take `Files`.
+- `timeout(ms)` ends the program after `ms` milliseconds, with the kind `Timeout`. There is no limit without it. Programs that it started itself are not ended. Over 100 MB of output and errors together is an error too.
+
+What it starts, and all that this starts in turn, is held by the same kernel rules as the program itself: files only with `Files`, connections only with `Net`, and with `--allow Run=...` no program that is not named there. Know the limits of that:
+
+- It is as wide as what `main` has, not what a function was given. `fs.only`, `readonly`, `net.only` and `--allow Net=host` do not hold for a started program: with `Net` it can reach any host. `--allow Files=dir` does hold.
+- `run.only("git")` limits what your code starts. Only `--allow Run=git` limits what `git` starts.
+- It can always read the files of the system and of installed programs (`/usr`, `/bin`, `/System`, `/opt`, `/etc`, developer tools), and see the names, sizes and dates of files whose path it knows. Temporary directories are closed to it.
+- macOS lets it read the arguments and the environment of your other processes, keys included. Without `Net` it cannot send them anywhere, but your program gets its output.
+- Allowing a shell or an interpreter allows all that it can do.
+
 ### The kernel
 
-On macOS the program also asks the kernel to enforce this at startup: no new processes ever, no network connections unless `main` takes `Net`, and no file access unless `main` takes `Files` (with `--allow Files=dir`, only inside `dir`). It does not know about host names, so limits on hosts are kept by the runtime alone. If the program already runs in a sandbox, that one stays in force instead. On other systems only the language rules apply.
+On macOS the program also asks the kernel to enforce this at startup: no new processes unless `main` takes `Run`, no network connections unless `main` takes `Net`, and no file access unless `main` takes `Files` (with `--allow Files=dir`, only inside `dir`). It does not know about host names, so limits on hosts are kept by the runtime alone. If the program already runs in a sandbox, that one stays in force instead. On other systems only the language rules apply.
 
 ## 9. Secrets
 
@@ -360,9 +405,9 @@ A value of type `secret T` cannot affect anything public, except through `Declas
 
 An error has a message for people and an `ErrorKind` for code. `?` passes on both, and `err(msg)` alone has the kind `Other`.
 
-| Kind | From `Files` and `Net` |
+| Kind | From `Files`, `Net` and `Run` |
 |---|---|
-| `Missing` | no such file or directory |
+| `Missing` | no such file, directory or program |
 | `Denied` | the system, or a limit such as `only`, `readonly` or `https`, does not allow it |
 | `Exists` | something is already there, or a directory to remove is not empty |
 | `Invalid` | the request makes no sense: a bad URL or header, or a directory read as a file |
@@ -390,7 +435,7 @@ sotto emit file.sot       // print the generated C
 sotto guide               // the language on one page
 ```
 
-Options go before the file. `--json` prints errors, test results, proofs, audits and differences as one JSON object. `--doubt`, for `run`, `build`, `test` and `emit`, keeps the proved checks too, and says `the prover was wrong` if one of them fails. `--allow Console,Files=dir` makes `run`, `build`, `check` and `audit` refuse a program whose `main` asks for any other capability; `Files=dir` also confines `Files` to that directory, and `Net=host` limits `Net` to that host. Use it to run code you have not read.
+Options go before the file. `--json` prints errors, test results, proofs, audits and differences as one JSON object. `--doubt`, for `run`, `build`, `test` and `emit`, keeps the proved checks too, and says `the prover was wrong` if one of them fails. `--allow Console,Files=dir` makes `run`, `build`, `check` and `audit` refuse a program whose `main` asks for any other capability; `Files=dir` also confines `Files` to that directory, and `Net=host` limits `Net` to that host, and `Run=git` limits `Run` to that program. Use it to run code you have not read.
 
 Compile errors look like `file:line:col: error: message` and exit with 1. Independent type errors are all reported in one go. Syntax errors come before those: one for each definition of a file that has any. A string or bracket that is never closed, or a module that cannot be read, is reported alone.
 
@@ -415,7 +460,7 @@ used:
 
 - The second has a line for every parameter through which a module gets a capability from another module, the standard library included. Capabilities of `main` are followed through calls, `let`, `?`, `match` and `?? return`. The narrowing is shown in the order it was done, and `in full` means all that `main` was given. If a function is called in several ways, all are listed: `in full; or only "a.example"`.
 - What the compiler does not follow is `limits not known`: a capability from a `var`, a struct, an array, an `if` value or the result of a function. A host or directory that is not a literal or a `const` is `(decided at run time)`. `not reached from main` means that no call leads there.
-- `Files`, `Net` and `Env` have limits; for the other capabilities only the name is shown. `timeout` is not shown as one.
+- `Files`, `Net`, `Run` and `Env` have limits; for the other capabilities only the name is shown. `timeout` is not shown as one.
 - `addresses in the text` lists every piece of a string that looks like a URL or a host, with the module that has it, whether it is used for a request or not. It can list too much, such as a path in JSON, and misses an address that is put together from parts, so it helps to read honest code. What holds back other code is `only` and `none`.
 - `Env.get` and `Env.secret` are shown with the name that they read. A type with capabilities inside is shown as `Kit with Net inside`.
 - The name of a file with unusual characters is in quotes. A file of the program below a directory `std` starts with `./`; only the standard library is called `std/...`.
@@ -468,4 +513,4 @@ chmod +x .git/hooks/pre-merge-commit
 
 ## 12. Not in 0.8
 
-Generic structs and enums, bounds on type parameters, closures, methods on your own types, threads, HTTP servers and other network protocols, a package manager.
+Generic structs and enums, bounds on type parameters, interfaces, closures, threads, HTTP servers and other network protocols, a package manager.

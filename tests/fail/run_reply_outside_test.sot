@@ -1,0 +1,2 @@
+// error: `reply` only works directly inside a `test`
+fn main(run: Run) { run.reply(err("no")) }

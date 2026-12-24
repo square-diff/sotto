@@ -31,6 +31,8 @@ open a file or a connection, and neither can any module it imports. You can tell
 - **Private.** A `secret` value, be it a key or a whole customer record, cannot be printed, branched on or stored in public data. Only code
   that was handed `Declassify` can reveal it. The compiler sends nothing anywhere, and a program
   only if its `main` takes `Net`.
+- **Other programs.** With `Run`, on macOS, code can start named programs such as `git`, and the kernel holds them to
+  the same files and network. [What that does not cover](docs/spec.md#programs) is in the reference.
 - **Fast.** Compiles to C and then to machine code, with no garbage collector.
 
 ## Install
