@@ -1,0 +1,89 @@
+// The kind that an error has, whichever way it came.
+
+fn kind_of(r: void!) -> ErrorKind? {
+  match r {
+    ok => return none
+    err(_, kind) => return some(kind)
+  }
+}
+
+fn no_value(r: str!) -> void! {
+  let _ = r?
+  return ok()
+}
+
+fn wrapped(fs: Files) -> str! {
+  match fs.read("config") {
+    ok(text) => return ok(text)
+    err(why, kind) => return err("config: {why}", kind)
+  }
+}
+
+fn load(fs: Files) -> str! {
+  match fs.read("config") {
+    err(_, kind) => {
+      if kind == ErrorKind.Missing { return ok("default") }
+      return err("cannot read it", kind)
+    }
+    ok(text) => return ok(text)
+  }
+}
+
+test "files" (fs: Files) {
+  assert kind_of(no_value(fs.read("none"))) == some(ErrorKind.Missing)
+  assert kind_of(no_value(fs.read("none/deeper"))) == some(ErrorKind.Missing)
+  assert kind_of(fs.make_dir("d")) == none
+  assert kind_of(fs.make_dir("d")) == some(ErrorKind.Exists)
+  assert kind_of(no_value(fs.read("d"))) == some(ErrorKind.Invalid)
+  assert kind_of(fs.write("d/f", "x")) == none
+  assert kind_of(fs.remove_dir("d")) == some(ErrorKind.Exists)
+  assert kind_of(fs.write("d/f/g", "x")) == some(ErrorKind.Missing)
+  assert kind_of(fs.readonly().write("new", "x")) == some(ErrorKind.Denied)
+  assert kind_of(fs.write("../up", "x")) == some(ErrorKind.Denied)
+  assert kind_of(fs.write("/up", "x")) == some(ErrorKind.Denied)
+  assert kind_of(fs.write("a" + byte(0), "x")) == some(ErrorKind.Invalid)
+  assert kind_of(fs.rename("none", "../up")) == some(ErrorKind.Denied)
+  assert kind_of(fs.rename("a" + byte(0), "../up")) == some(ErrorKind.Invalid)
+  assert kind_of(fs.rename("none", "other")) == some(ErrorKind.Missing)
+  match fs.size("d") {
+    ok(_) => panic("a directory")
+    err(_, kind) => assert kind == ErrorKind.Invalid
+  }
+}
+
+test "passed on and made" (fs: Files) {
+  match wrapped(fs) {
+    ok(_) => panic("read")
+    err(why, kind) => assert why.starts_with("config: read ") && kind == ErrorKind.Missing
+  }
+  assert (load(fs) ?? "") == "default"
+  fs.make_dir("config") ?? panic("make_dir")
+  assert kind_of(no_value(load(fs))) == some(ErrorKind.Invalid)
+  assert kind_of(err("plain")) == some(ErrorKind.Other)
+  let kinds = [ErrorKind.Timeout, ErrorKind.Unreachable]
+  for kind in kinds { assert kind_of(err("made", kind)) == some(kind) }
+  let r: [int]! = err("made", kinds[1])
+  match r { ok(_) => panic("made") err(_, _) => { } }
+}
+
+test "network" (net: Net) {
+  net.reply(err("slow", ErrorKind.Timeout))
+  net.reply(err("gone", ErrorKind.Unreachable))
+  net.reply(err("plain"))
+  for want in [ErrorKind.Timeout, ErrorKind.Unreachable, ErrorKind.Other] {
+    match net.get("https://a.example/") {
+      ok(_) => panic("replied")
+      err(_, kind) => assert kind == want
+    }
+  }
+  for url in ["http://a.example/", "nonsense"] {
+    match net.get(url) {
+      ok(_) => panic("replied")
+      err(_, kind) => assert (kind == ErrorKind.Denied) == url.starts_with("http") && kind != ErrorKind.Other
+    }
+  }
+  match net.none().get("https://a.example/") {
+    ok(_) => panic("replied")
+    err(_, kind) => assert kind == ErrorKind.Denied
+  }
+}

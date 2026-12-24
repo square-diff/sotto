@@ -26,9 +26,9 @@ open a file or a connection, and neither can any module it imports. You can tell
 - **For several at once.** With [five lines of setup](docs/spec.md#merge), `git merge` combines `.sot` files by definition, so two agents that
   add functions at the same place do not collide, and refuses a result that does not compile or fails its tests.
 - **Reliable.** No null, no exceptions, no ignored errors. Overflow and bad indexes stop the
-  program and say where. Tests live next to the code, with files, network and clock of their own.
+  program and say where, with the calls that led there. Code can tell a missing file from a refused one. Tests live next to the code, with files, network and clock of their own.
 - **Secure.** Memory safe, with no `unsafe` and no calls into C.
-- **Private.** A `secret` value cannot be printed, branched on or stored in public data. Only code
+- **Private.** A `secret` value, be it a key or a whole customer record, cannot be printed, branched on or stored in public data. Only code
   that was handed `Declassify` can reveal it. The compiler sends nothing anywhere, and a program
   only if its `main` takes `Net`.
 - **Fast.** Compiles to C and then to machine code, with no garbage collector.
@@ -64,7 +64,7 @@ Seconds on an Apple M1, best of five runs including start-up (`bench/run.py`). L
 
 | | C | Rust | Swift | **Sotto** | Java | Node 26 |
 |---|---|---|---|---|---|---|
-| Recursive calls (fib 42) | 0.83 | 0.83 | 1.05 | **1.06** | 0.77 | 2.70 |
+| Recursive calls (fib 42) | 0.83 | 0.83 | 1.05 | **1.14** | 0.77 | 2.70 |
 | Prime sieve to 50 million | 0.25 | 0.26 | 0.28 | **0.27** | 0.29 | 0.40 |
 | Matrix multiply, 600 x 600 | 0.04 | 0.17 | 0.37 | **0.38** | 0.15 | 0.43 |
 | 5 million string-keyed map updates | | 0.38 | 0.34 | **0.49** | 0.32 | 0.59 |
@@ -159,7 +159,7 @@ Most of the rest were in helper functions that the contracts themselves rely on.
 Version 0.8 is new and has had no outside security review. Do not rely on it alone to contain
 hostile code or to protect real keys.
 
-- No generics, closures, threads, HTTP server or package manager yet.
+- No generic structs, closures, threads, HTTP server or package manager yet.
 - The kernel sandbox behind the language rules works on macOS only, and does not know host names.
 - HTTP needs the system's libcurl, which macOS and most Linux systems have.
 - A mistake in the prover would remove a check that was needed. Two such mistakes were found and fixed

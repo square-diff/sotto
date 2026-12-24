@@ -5,6 +5,7 @@ import gzip, http.server, os, ssl, subprocess, sys, tempfile, threading, time
 
 sotto = os.environ.get("SOTTO", os.path.join(os.path.dirname(os.path.abspath(__file__)), "../target/release/sotto"))
 os.chdir(tempfile.mkdtemp())
+busy, lock = [0], threading.Lock()  # how many requests to /wait/ run, after each start and end
 seen = []  # (port, method, path, headers, body)
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -28,6 +29,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path == "/bomb": self.reply(200, bomb, [("Content-Encoding", "gzip")])
         elif path == "/zero": self.reply(200, b"a\0b\xff")
         elif path == "/slow": time.sleep(3)
+        elif path.startswith("/wait/"):
+            with lock: busy.append(busy[-1] + 1)
+            time.sleep(0.2 if path != "/wait/0" else 0.5)
+            with lock: busy.append(busy[-1] - 1)
+            self.reply(200, path.encode())
         elif path == "/missing": self.reply(404, b"no such page")
         elif path == "/short":
             self.send_response(200); self.send_header("Content-Length", "100"); self.end_headers()
@@ -36,8 +42,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = do
 
 bomb = gzip.compress(bytes(150 << 20), 1)
+class Server(http.server.ThreadingHTTPServer):
+    request_queue_size = 64  # with the usual 5, ten connections at once are more than it takes
 def serve(tls=None):
-    s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    s = Server(("127.0.0.1", 0), Handler)
     s.handle_error = lambda *a: None  # clients that hang up are part of the test
     if tls: s.socket = tls.wrap_socket(s.socket, server_side=True)
     threading.Thread(target=s.serve_forever, daemon=True).start()
@@ -120,6 +128,66 @@ assert "error: GET" in gets(a + "/short")
 start = time.time()
 out = run('  show(io, net.timeout(300).timeout(60000).get("%s/slow"))\n  show(io, net.timeout(60000).get("%s/x"))' % (a, a))
 assert "error: GET" in out and out.endswith("200 GET /x \n") and time.time() - start < 60, out
+# What each failure is.
+kinds = run("""  for url in ["http://127.0.0.1:1/", "%s/slow", "%s/loop", "http://example.com/", "x"] {
+    match net.timeout(300).get(url) {
+      ok(_) => io.print("ok")
+      err(_, kind) => {
+        match kind {
+          Unreachable => io.write("unreachable ")
+          Timeout => io.write("timeout ")
+          Denied => io.write("denied ")
+          Invalid => io.write("invalid ")
+          _ => io.write("other ")
+        }
+      }
+    }
+  }""" % (a, a))
+assert kinds == "unreachable timeout other denied invalid ", kinds
+# ---- several at once
+many = """  var urls: [str] = []
+  for i in 0..35 { urls.push("%s/wait/{i}") }
+  for r in net.get_all(urls) { io.write((r?).body + " ") }"""
+start = time.time()
+out = run(many % a)
+assert out == "".join("/wait/%d " % i for i in range(35)), out
+assert max(busy) == 10 and time.time() - start < 6, (max(busy), time.time() - start)
+# Each has its own answer, error, kind, redirects and limits, and none disturbs another.
+out = run("""  let small = net.timeout(1500)
+  for r in small.get_all(["%s/a", "%s/slow", "%s/to/%s/b", "http://127.0.0.1:1/", "%s/loop", "x", "http://example.com/", "%s/short", "%s/gzip", "%s/bomb", "%s/missing", "%s/to/http://example.com/"]) {
+    match r {
+      ok(r) => io.print("{r.status} {r.body}")
+      err(why, kind) => {
+        match kind {
+          Timeout => io.print("timeout")
+          Unreachable => io.print("unreachable")
+          Denied => io.print("denied")
+          Invalid => io.print("invalid")
+          _ => io.print("other")
+        }
+      }
+    }
+  }
+  io.print(str(net.get_all([]).len()))
+  show(io, net.get("%s/after"))""" % (a, a, a, b, a, a, a, a, a, a, a))
+assert out.split("\n")[:3] == ["200 GET /a ", "timeout", "200 GET /b "], out
+assert out.split("\n")[3:] == ["unreachable", "other", "invalid", "denied", "other", "200 unpacked", "other", "404 no such page", "denied", "0", "200 GET /after ", ""], out
+out = run("""  let api = net.only("%s")?.with_header("x-key", "k", d)?
+  let sent = api.send_all([
+    Request(method: "POST", url: "%s/1", headers: ["Content-Type": "text/plain", "X-Empty": ""], body: "one"),
+    Request(method: "POST", url: "%s/2", headers: [:], body: "two"),
+    Request(method: "GET", url: "%s/to/%s/x", headers: [:], body: ""),
+    Request(method: "GET", url: "%s/3", headers: ["x-key": "mine"], body: ""),
+    Request(method: "GET", url: "%s/4", headers: ["a": "b\\nc"], body: ""),
+    Request(method: "LIST", url: "%s/5", headers: [:], body: ""),
+    Request(method: "DELETE", url: "%s/6", headers: [:], body: "")
+  ])
+  for r in sent { show(io, r) }""" % (a, a, b, a, a, a, a, a, a))
+lines = out.split("\n")
+assert lines[0] == "200 POST /1 one" and "does not allow" in lines[1] and lines[2] == "302 moved" and "itself" in lines[3], out
+assert "line breaks" in lines[4] and "method must be" in lines[5] and lines[6] == "200 DELETE /6 ", out
+assert all(s[3]["X-Key"] == "k" and s[0] == A for s in seen) and len(seen) == 3, seen
+assert [s[3]["Content-Type"] for s in seen if s[1] == "POST"] == ["text/plain"], seen
 assert "error: GET" in run('  show(io, net.none().get("%s/x"))' % a) and not seen
 assert "over 100 MB" in gets(a + "/bomb")
 assert "error: GET" in gets(a + "/loop") and len(seen) == 11, seen

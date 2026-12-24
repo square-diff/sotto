@@ -15,8 +15,8 @@ fn parse(s: str) -> Json! {
 }
 
 fn bad(s: str, at: int) -> Json! {
-  if at >= s.len() { return err("JSON ends too early") }
-  return err("bad JSON at byte {at}")
+  if at >= s.len() { return err("JSON ends too early", ErrorKind.Invalid) }
+  return err("bad JSON at byte {at}", ErrorKind.Invalid)
 }
 
 fn space(s: str, at: mut int) {
@@ -33,7 +33,7 @@ fn take(s: str, at: mut int, c: int) -> bool {
 }
 
 fn value(s: str, at: mut int, depth: int) -> Json! {
-  if depth > DEPTH { return err("JSON is nested too deeply") }
+  if depth > DEPTH { return err("JSON is nested too deeply", ErrorKind.Invalid) }
   space(s, mut at)
   if at >= s.len() { return bad(s, at) }
   let c = s[at]
@@ -132,11 +132,11 @@ fn number(s: str, at: mut int) -> Json! {
       none => { }    // too large for an `int`
     }
   }
-  return ok(Json.Num(parse_float(text) ?? return err("number out of range in JSON at byte {from}")))
+  return ok(Json.Num(parse_float(text) ?? return err("number out of range in JSON at byte {from}", ErrorKind.Invalid)))
 }
 
 fn hex4(s: str, at: mut int) -> int! {
-  if s.len() - at < 4 { return err("JSON ends too early") }
+  if s.len() - at < 4 { return err("JSON ends too early", ErrorKind.Invalid) }
   var n = 0
   for _ in 0..4 {
     let c = s[at]
@@ -148,7 +148,7 @@ fn hex4(s: str, at: mut int) -> int! {
     } else if c >= 'A' && c <= 'F' {
       d = c - 'A' + 10
     } else {
-      return err("bad JSON at byte {at}")
+      return err("bad JSON at byte {at}", ErrorKind.Invalid)
     }
     n = n * 16 + d
     at += 1
@@ -175,7 +175,7 @@ fn string(s: str, at: mut int) -> str! {
       at += 1
       return ok(out)
     }
-    if c < 32 { return err("bad JSON at byte {at}") }
+    if c < 32 { return err("bad JSON at byte {at}", ErrorKind.Invalid) }
     at += 1
     if c != '\\' { continue }
     out += s[from..at - 1]
@@ -207,11 +207,11 @@ fn string(s: str, at: mut int) -> str! {
       if c1 >= 0xd800 && c1 < 0xe000 { c1 = 0xfffd }    // half of a pair
       out += utf8(c1)
     } else {
-      return err("bad JSON at byte {at - 1}")
+      return err("bad JSON at byte {at - 1}", ErrorKind.Invalid)
     }
     from = at
   }
-  return err("JSON ends too early")
+  return err("JSON ends too early", ErrorKind.Invalid)
 }
 
 // ---- writing
@@ -303,38 +303,38 @@ fn at(j: Json, path: str) -> Json? {
 }
 
 fn str_at(j: Json, path: str) -> str! {
-  match at(j, path) ?? return err("JSON has nothing at `{path}`") {
+  match at(j, path) ?? return err("JSON has nothing at `{path}`", ErrorKind.Missing) {
     Str(s) => return ok(s)
-    _ => return err("JSON at `{path}` is not a string")
+    _ => return err("JSON at `{path}` is not a string", ErrorKind.Invalid)
   }
 }
 
 fn int_at(j: Json, path: str) -> int! {
-  match at(j, path) ?? return err("JSON has nothing at `{path}`") {
+  match at(j, path) ?? return err("JSON has nothing at `{path}`", ErrorKind.Missing) {
     Int(n) => return ok(n)
-    _ => return err("JSON at `{path}` is not a whole number")
+    _ => return err("JSON at `{path}` is not a whole number", ErrorKind.Invalid)
   }
 }
 
 fn float_at(j: Json, path: str) -> float! {
-  match at(j, path) ?? return err("JSON has nothing at `{path}`") {
+  match at(j, path) ?? return err("JSON has nothing at `{path}`", ErrorKind.Missing) {
     Num(x) => return ok(x)
     Int(n) => return ok(float(n))
-    _ => return err("JSON at `{path}` is not a number")
+    _ => return err("JSON at `{path}` is not a number", ErrorKind.Invalid)
   }
 }
 
 fn bool_at(j: Json, path: str) -> bool! {
-  match at(j, path) ?? return err("JSON has nothing at `{path}`") {
+  match at(j, path) ?? return err("JSON has nothing at `{path}`", ErrorKind.Missing) {
     Bool(b) => return ok(b)
-    _ => return err("JSON at `{path}` is not true or false")
+    _ => return err("JSON at `{path}` is not true or false", ErrorKind.Invalid)
   }
 }
 
 fn list_at(j: Json, path: str) -> [Json]! {
-  match at(j, path) ?? return err("JSON has nothing at `{path}`") {
+  match at(j, path) ?? return err("JSON has nothing at `{path}`", ErrorKind.Missing) {
     Arr(all) => return ok(all)
-    _ => return err("JSON at `{path}` is not a list")
+    _ => return err("JSON at `{path}` is not a list", ErrorKind.Invalid)
   }
 }
 
@@ -378,6 +378,10 @@ test "paths" {
   assert at(j, "user.name.x") == none
   match str_at(j, "user.age") {
     ok(_) => panic("took it")
-    err(e) => { assert e == "JSON has nothing at `user.age`" }
+    err(e, kind) => { assert e == "JSON has nothing at `user.age`" && kind == ErrorKind.Missing }
+  }
+  match int_at(j, "user.name") {
+    ok(_) => panic("took it")
+    err(_, kind) => { assert kind == ErrorKind.Invalid }
   }
 }

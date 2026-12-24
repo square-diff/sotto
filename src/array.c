@@ -41,8 +41,17 @@ static inline struct $N *$N_push(struct $N *a, $T v) {
   a->d[a->len++] = v;
   return a;
 }
+static struct $N *$N_insert(struct $N *a, i64 at, $T v) {
+  a = $N_push(a, v);
+  memmove(a->d + at + 1, a->d + at, (a->len - 1 - at) * sizeof a->d[0]);
+  a->d[at] = v;
+  return a;
+}
+static void $N_reverse(struct $N *a) {
+  for (i64 i = 0, j = a->len - 1; i < j; i++, j--) { $T v = a->d[i]; a->d[i] = a->d[j]; a->d[j] = v; }
+}
 /// A stable merge sort. The bounds never depend on what `before` says, so it cannot lead outside the array.
-static void $N_sort_by(struct $N *a, bool (*before)($T, $T)) {
+static void $N_sort_by(struct $N *a, const Frame *up, bool (*before)(const Frame *, $T, $T)) {
   i64 n = a->len;
   if (n < 2) return;
   $T *from = a->d;
@@ -51,7 +60,7 @@ static void $N_sort_by(struct $N *a, bool (*before)($T, $T)) {
   for (i64 w = 1; w < n; w *= 2) {
     for (i64 lo = 0; lo < n; lo += 2 * w) {
       i64 mid = lo + w < n ? lo + w : n, hi = mid + w < n ? mid + w : n, i = lo, j = mid;
-      for (i64 k = lo; k < hi; k++) to[k] = j < hi && (i == mid || before(from[j], from[i])) ? from[j++] : from[i++];
+      for (i64 k = lo; k < hi; k++) to[k] = j < hi && (i == mid || before(up, from[j], from[i])) ? from[j++] : from[i++];
     }
     $T *t = from; from = to; to = t;
   }

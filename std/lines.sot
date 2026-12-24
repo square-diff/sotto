@@ -1,0 +1,40 @@
+// Goes through a file of any size line by line, with only a piece of it in memory:
+//
+//   var log = lines.open("big.log")
+//   while true {
+//     let line = lines.next(fs, mut log)? ?? break
+//     io.print(line)
+//   }
+
+private const PIECE = 262144
+
+// `text` holds what was read last, `at` is where the next line begins in it, and `from` where the next piece begins in the file.
+struct Lines { private path: str, private text: str, private at: int, private from: int, private ended: bool }
+
+// Reads nothing yet, so a missing file shows at the first `next`.
+fn open(path: str) -> Lines { return Lines(path: path, text: "", at: 0, from: 0, ended: false) }
+
+// The next line without its `\n` or `\r\n`, or `none` after the last.
+fn next(fs: Files, file: mut Lines) -> str?! {
+  // shortcut: opens the file for every piece, so one that is replaced meanwhile gets mixed up. Better once files can stay open.
+  var i = file.at
+  while true {
+    while i < file.text.len() && file.text[i] != '\n' { i += 1 }
+    if i < file.text.len() || file.ended {
+      let start = file.at
+      if start >= file.text.len() { return ok(none) }
+      file.at = i + 1
+      if i > start && i < file.text.len() && file.text[i - 1] == '\r' { i -= 1 }
+      return ok(some(file.text[start..i]))
+    }
+    let more = fs.read_at(file.path, file.from, PIECE)?
+    if file.at > 0 {
+      file.text = file.text[file.at..]
+      i -= file.at
+      file.at = 0
+    }
+    file.from += more.len()
+    file.ended = more.len() == 0
+    file.text += more
+  }
+}

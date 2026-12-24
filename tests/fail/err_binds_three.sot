@@ -1,0 +1,8 @@
+// error: binds a message and its
+fn f() -> int! { return ok(1) }
+fn main() {
+  match f() {
+    ok(_) => return
+    err(a, b, c) => return
+  }
+}

@@ -17,6 +17,47 @@ fn send(net: Net, method: str, url: str, headers: [str: str], body: str) -> Resp
   return response(net.raw(method, url, lines, body, false)?)
 }
 
+// Several at a time. The answers are in the order of the requests, whichever came first.
+fn get_all(net: Net, urls: [str]) -> [Response!] {
+  var raw: [str] = []
+  for url in urls {
+    raw.push("GET")
+    raw.push(url)
+    raw.push("")
+    raw.push("0")
+  }
+  return responses(net.raw_all(raw, true))
+}
+
+fn send_all(net: Net, requests: [Request]) -> [Response!] {
+  var raw: [str] = []
+  for r in requests {
+    raw.push(r.method)
+    raw.push(r.url)
+    raw.push(r.body)
+    raw.push(str(2 * r.headers.len()))
+    for name, value in r.headers {
+      raw.push(name)
+      raw.push(value)
+    }
+  }
+  return responses(net.raw_all(raw, false))
+}
+
+fn responses(raw: [str]) -> [Response!] {
+  let kinds = [ErrorKind.Missing, ErrorKind.Denied, ErrorKind.Exists, ErrorKind.Invalid, ErrorKind.Timeout, ErrorKind.Unreachable, ErrorKind.Other]
+  var all: [Response!] = []
+  var i = 0
+  while i < raw.len() {
+    let next = i + 1 + (parse_int(raw[i]) ?? 0)
+    let one = raw[i + 1..next]
+    // An error has three texts, a response an even number.
+    all.push(if one.len() == 3 { err(one[0], kinds[parse_int(one[1]) ?? 6]) } else { response(one) })
+    i = next
+  }
+  return all
+}
+
 fn response(raw: [str]) -> Response! {
   return ok(Response(status: parse_int(raw[0]) ?? 0, headers: pairs(raw[2..]), body: raw[1]))
 }
@@ -48,9 +89,21 @@ fn reply(net: Net, r: Response!) {
         raw.push(value)
       }
     }
-    err(why) => raw.push(why)
+    err(why, kind) => raw = [why, kind_number(kind), ""]
   }
   net.raw_reply(raw)
+}
+
+fn kind_number(kind: ErrorKind) -> str {
+  match kind {
+    Missing => return "0"
+    Denied => return "1"
+    Exists => return "2"
+    Invalid => return "3"
+    Timeout => return "4"
+    Unreachable => return "5"
+    Other => return "6"
+  }
 }
 
 fn sent(net: Net) -> [Request] {

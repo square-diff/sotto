@@ -1,7 +1,7 @@
 # Sotto on one page
 
 Compiled, statically typed, memory safe. Looks like Rust or Swift, minus references, lifetimes,
-generics, closures and methods on your own types. If you know those languages, read "Rules that
+closures, methods on your own types and generic structs. If you know those languages, read "Rules that
 differ" first.
 
 ```
@@ -56,31 +56,41 @@ test "hash" { assert sha.hash("abc").starts_with("ba7816bf") }
   or take `x: mut T` and call with `f(mut x)`.
 - Everything is a value. `var b = a` is a copy, made lazily, so it is cheap.
 - `io.print` takes one `str`: use `"{x}"` or `str(x)`. Any expression fits in the braces. Literal braces are `{{` and `}}`, also in short strings: `s.starts_with("{{")`.
+  Build long text with `out += x`, `out = out + x` or `out = "{out}..."`; none copies `out`. Putting text in front does.
   `str(1.0)` is `1.0`; use `fixed(x, 2)` for a set number of decimals.
 - Struct literal: `Item(name: "x", ...)`, all fields named. Enum value: `Shape.Rect(1.0, 2.0)`. Pattern: `Rect(w, h)`.
 - `m[k]` on a map is `V?`. Unwrap with `??`. There is no `m[k] += 1`. To change a stored value:
   `var v = m[k] ?? []`, change `v`, then `m[k] = v`. That copies nothing if, in between, `m` is not used and there is no `?`, `return`, or `break` out of the block.
-- `xs.push(v)`, `xs.pop()`, `xs.sort()`, `xs.sort_by(f)`, `m.remove(k)` and `f(mut x)` must stand alone: a whole
+- `xs.push(v)`, `xs.pop()`, `xs.insert(i, v)`, `xs.reverse()`, `xs.sort()`, `xs.sort_by(f)`, `m.remove(k)` and `f(mut x)` must stand alone: a whole
   statement, or the whole right side of `let`, `=`, `return` or `match` (a trailing `?` or `??` is fine), never inside a larger expression.
 - Results and other values (except from `pop` and `remove`) cannot be ignored: `f()?`, `match`, `f() ?? ...`, or `let _ = f()`.
 - `??` binds loosest of all: write `(m[k] ?? 0) + 1` and `(x ?? "") == "a"`.
 - `a ?? b`: `b` may be `return ...`, `break`, `continue` or `panic("...")`. On a `T!` it drops the error; use `match` to see it.
+- Tell errors apart by kind, never by their text: `err(why, kind) => if kind == ErrorKind.Missing { ... }`. Kinds: `Missing Denied Exists Invalid
+  Timeout Unreachable Other`. Make one with `err("no such user", ErrorKind.Missing)`; without a kind it is `Other`. `?` keeps the kind.
 - `?` returns early: results in functions returning `U!`, optionals in functions returning `U?`.
-- No int/float mixing: `float(n)`, `int(x)`. Overflow, bad index, division by zero stop the program.
+- No int/float mixing: `float(n)`, `int(x)`. Overflow, bad index, division by zero stop the program, and print where and the calls that led there.
   Use `+% -% *%` to wrap.
 - `if` can give a value, one expression per branch: `let s = if n == 1 { "day" } else { "days" }`. `match` cannot: declare a `var` first and assign to it.
-- `match` works on enums, `some(x)`/`none`, `ok(x)`/`err(msg)`. For ints and strings use `if`. For `void!` write `ok => ...`.
+- `match` works on enums, `some(x)`/`none`, `ok(x)`/`err(msg)` or `err(msg, kind)`. For ints and strings use `if`. For `void!` write `ok => ...`.
 - Operators go at the end of a line, not the start of the next.
 - `==` compares whole values, arrays, maps, structs and enums included: `assert xs == [1, 2]`, `x == none`.
   A `T!` cannot be compared: `assert (f() ?? 0) == 1`, or `match` it to look at the error.
 - `s[i]` is a byte (`int`); compare with `'a'`. `byte(n)` makes a one-byte string.
 - `none`, `[]`, `[:]` and `err(...)` need a known type: `var xs: [int] = []`.
 - `for x in xs` goes over `xs` as it was, so pushing to `xs` inside is an error. A `var` that is changed but never read is an error too.
+- `private` before `fn`, `struct`, `enum`, `const` or a struct field hides it from other modules; the rest is public. Only its own module can make a
+  struct with a private field, so give it a function like `fn open(owner: str) -> Account`.
+- Generic functions: `fn index_of<T>(xs: [T], x: T) -> int?`. The arguments tell what `T` is, so each such name must be in a parameter; there is no `f<int>(x)`.
+  In the body a `T` can be stored, passed on and compared with `==`, nothing else: no `<`, no `str(x)`. `T` cannot be or hold a secret, a result, a function or a capability.
+- A function is a value by its name: `keep(orders, is_open)` with `fn keep<T>(xs: [T], wanted: fn(T) -> bool) -> [T]`. There are no lambdas or closures:
+  to give it more, add a parameter, like `fn keep_with<T, C>(xs: [T], with: C, wanted: fn(T, C) -> bool)`. An optional one is `(fn(int) -> int)?`.
+  Functions that are generic, or have a capability, a `mut` parameter or a `requires`, are only called by name. So a function value cannot do I/O.
 - Comments are `//`. No semicolons needed. A struct can contain itself only through an array, map or enum.
 
 ## Tests
 
-`sotto test f.sot` runs the `test` blocks of the file and of the modules it uses. A test can take capabilities, each made for it alone:
+`sotto test f.sot` runs the `test` blocks of the file and of the modules it uses; `sotto test f.sot retries` only those with `retries` in their name. A test can take capabilities, each made for it alone:
 
 ```
 test "retries once, then saves" (net: Net, clock: Clock, fs: Files) {
@@ -148,17 +158,35 @@ byte(n) -> str abs min max sqrt floor ceil sin cos ln exp pow(a, b) select panic
 | On | Methods |
 |---|---|
 | `str` | `len()`, `find(sub) -> int?`, `contains(sub)`, `starts_with(p)`, `ends_with(p)`, `split(sep) -> [str]`, `replace(a, b)`, `trim()`, `lower()`, `upper()`, `pad_left(n)`, `pad_right(n)`, `s[a..b]`, `+` |
-| `[T]` | `len()`, `push(v)`, `pop() -> T?`, `sort()` in place for `int float str`, `sort_by(before)` with the name of a `fn before(a: T, b: T) -> bool` (keeps the order of equals), `join(sep)` on `[str]`, `xs[a..b]`, `[0; n]` |
+| `[T]` | `len()`, `contains(v)`, `push(v)`, `pop() -> T?`, `insert(i, v)`, `reverse()` in place, `sort()` in place for `int float str`, `sort_by(before)` with the name of a `fn before(a: T, b: T) -> bool` (keeps the order of equals), `join(sep)` on `[str]`, `xs[a..b]`, `[0; n]` |
 | `[K: V]` | `len()`, `has(k)`, `keys() -> [K]`, `remove(k) -> V?`, insertion order; `K` is `int` or `str` |
 | `Console` | `print(s) write(s) error(s) read_line() -> str? read_secret() -> secret str?` |
-| `Files` | `read(p) -> str!`, `read_secret(p) -> secret str!`, `write(p, s)`, `append(p, s)`, `rename(from, to)` replacing `to` at once, `remove(p)`, `make_dir(p)`, `remove_dir(p)` if empty (all `void!`), `exists(p) is_file(p) is_dir(p) is_link(p) -> bool`, `size(p) -> int!`, `modified(p) -> int!` Unix ms, `list(p) -> [str]!`, `only(dir) -> Files!`, `readonly() -> Files` |
-| `Net` | `get(url) -> Response!`, `send(method, url, headers: [str: str], body: str) -> Response!`, `only(host) -> Net!`, `none() -> Net` that reaches nothing, `timeout(ms) -> Net`, `with_header(name, value: secret str, d: Declassify) -> Net!` |
+| `Files` | `read(p) -> str!`, `read_at(p, from, count) -> str!` for a piece, `read_secret(p) -> secret str!`, `write(p, s)`, `append(p, s)`, `rename(from, to)` replacing `to` at once, `remove(p)`, `make_dir(p)`, `remove_dir(p)` if empty (all `void!`), `exists(p) is_file(p) is_dir(p) is_link(p) -> bool`, `size(p) -> int!`, `modified(p) -> int!` Unix ms, `list(p) -> [str]!`, `only(dir) -> Files!`, `readonly() -> Files` |
+| `Net` | `get(url) -> Response!`, `send(method, url, headers: [str: str], body: str) -> Response!`, `get_all(urls: [str]) -> [Response!]` and `send_all([Request]) -> [Response!]` for several at once, `only(host) -> Net!`, `none() -> Net` that reaches nothing, `timeout(ms) -> Net`, `with_header(name, value: secret str, d: Declassify) -> Net!` |
 | `Env` | `args() -> [str]` (no program name), `get(name) -> str?`, `secret(name) -> secret str?`, `only(names: [str]) -> Env` with just those variables and no `args` |
 | `Clock` | `now() -> int` Unix ms, `ticks() -> int` ns, `sleep(ms)` |
 | `Random` | `int(lo, hi) -> int` both included, `bytes(n) -> secret str` |
 | `Declassify` | `reveal(x)`: `secret T` to `T` |
 
 `std/sha256`: `hash(str) -> str` is the hex SHA-256 of public text. For secrets: `sha256(secret str) -> secret str` (32 raw bytes), `hmac(key, data) -> secret str`, `hex(secret str) -> secret str`
+
+`std/base64`: `encode(str) -> str`, `decode(str) -> str!`, `encode_url` without `=`, `decode_url`, `encode_secret(secret str) -> secret str`.
+
+`std/csv`: `parse(s) -> [[str]]!`, `parse_with(s, ';')`, `records(s) -> [[str: str]]!` by the names in the first row, `text(rows) -> str`.
+
+`std/time`, in UTC, with a time as `int` ms like `clock.now()`: `text(ms)` gives `2026-01-31T09:30:00Z`, `day_text(ms)` gives `2026-01-31`, `parse(s) -> int!` reads both,
+`day(2026, 1, 31) -> int!`, `date(ms) -> Date` with `year month day hour minute second ms weekday` (1 is Monday), `days_in(year, month)`,
+and `SECOND MINUTE HOUR DAY` for sums like `at + 7 * time.DAY`.
+
+`std/lines`: goes through a file of any size with little memory. `fs.read(p)?.split("\n")` is fine up to some hundred MB.
+
+```
+var log = lines.open("big.log")
+while true {
+  let line = lines.next(fs, mut log)? ?? break     // next(...) -> str?!, without the line end
+  io.print(line)
+}
+```
 
 ## HTTP and JSON
 
@@ -184,6 +212,8 @@ fn main(io: Console, env: Env, net: Net, d: Declassify) -> void! {
 
 - `struct Response { status: int, headers: [str: str], body: str }` is known everywhere. Header names are in lower case.
 - `get` follows redirects, `send` never does: with `send("GET", url, [:], "")` you see the 3xx yourself.
+- For many requests, `get_all` and `send_all` run 10 at a time. The answers are in the order of the requests, each with its own error:
+  `for r in net.get_all(urls) { match r { ok(r) => ... err(why, kind) => ... } }`. `Request(method: "POST", url: u, headers: [:], body: b)` has all four fields.
 - Any status is `ok`, 404 included: check `r.status`. `err` means that no complete response came,
   for example after 5 minutes, or the `ms` of `net.timeout(ms)`. To try again later, take a `Clock` and call `clock.sleep(1000)`.
 - `only(host)` limits a `Net` for good, redirects included. A host is `api.example.com`, or `http://localhost:8080` with its scheme and port.
@@ -201,10 +231,13 @@ Read keys and passwords with `env.secret`. `env.get` refuses names with a word l
 in them (`API_KEY`, `API_KEY_PROD`, but not `API_KEY_FILE`), any name that the program also gives to `env.secret`, and any value that is a URL
 with a password. So read `DATABASE_URL` with `env.secret`.
 
-`secret int`, `secret bool`, `secret str`. Public values become secret on their own; the way back is
+Any type can be `secret`: `secret str` for a key, `secret Order` or `secret [Order]` for data about people. Public values become secret on their own; the way back is
 `d.reveal(x)` with a `Declassify`. Operators on a secret give a secret. A secret cannot be printed,
 used in `if`, `while`, `assert` or as an index, and has no `/` or `%`. Choose with
-`select(cond, a, b)`. The length of a secret string is public.
+`select(cond, a, b)`. The length of a secret string or array is public, so loop over a secret array as usual. Each field of a
+secret struct is secret. A secret float, enum, map or optional field can only be stored, passed on or revealed.
+
+Make private records `secret` where they are loaded, and reveal only what each step needs, at the place that needs it.
 
 ```
 fn check(given: secret str, want: secret str, d: Declassify) -> bool {
@@ -214,7 +247,7 @@ fn check(given: secret str, want: secret str, d: Declassify) -> bool {
 
 ## Commands
 
-`sotto check f.sot` (all type errors at once; a syntax error comes alone), `sotto run f.sot args`, `sotto test f.sot`,
+`sotto check f.sot` (all type errors at once, or one syntax error for each definition; also warns of unused functions and code that never runs), `sotto fmt f.sot` (indents it), `sotto run f.sot args`, `sotto test f.sot`,
 `sotto build f.sot -o out`, `sotto prove f.sot`, `sotto audit f.sot` (what each module is given, addresses in its text, and every use),
 `sotto diff old/main.sot new/main.sot` (changed access first, then changed definitions; no git needed),
 `sotto merge base.sot ours.sot theirs.sot -o out.sot` (two changes to a file, by definition; the reference shows how `git merge` can use it). Before the file: `--json`, `--allow Console,Files=dir,Net=host`.

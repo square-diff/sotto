@@ -1,0 +1,32 @@
+// `std/lines`. Not in the module itself, where `sotto audit` would list what these functions write.
+use "std/lines" as lines
+
+fn all(fs: Files, text: str) -> [str]! {
+  fs.write("f", text)?
+  var file = lines.open("f")
+  var out: [str] = []
+  while true {
+    let line = lines.next(fs, mut file)? ?? break
+    out.push(line)
+  }
+  // It stays at the end.
+  let after = lines.next(fs, mut file)?
+  assert after == none
+  return ok(out)
+}
+
+test "lines" (fs: Files) {
+  assert (all(fs, "") ?? ["?"]) == [] && (all(fs, "\n") ?? []) == [""] && (all(fs, "a") ?? []) == ["a"]
+  assert (all(fs, "a\n\nb\r\n\r\nc\rd\r") ?? []) == ["a", "", "b", "", "c\rd\r"]
+  match all(fs.readonly(), "") { ok(_) => panic("wrote") err(_, kind) => assert kind == ErrorKind.Denied }
+  var none_there = lines.open("none")
+  match lines.next(fs, mut none_there) { ok(_) => panic("read") err(_, kind) => assert kind == ErrorKind.Missing }
+}
+
+test "pieces end anywhere" (fs: Files) {
+  let piece = 262144
+  for size in [piece - 2, piece - 1, piece, piece + 1, 3 * piece + 1] {
+    let long = "x".pad_right(size)
+    assert (all(fs, "{long}\r\n{long}\nend") ?? []) == [long, long, "end"]
+  }
+}

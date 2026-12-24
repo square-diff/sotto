@@ -1,0 +1,77 @@
+// Functions that work for many types.
+use "lib/seq.sot" as seq
+
+struct Point { x: int, y: int }
+enum Shape { Dot, Line(Point, Point), Group([Shape]) }
+
+fn show(p: Point) -> str { return "({p.x}, {p.y})" }
+
+fn same<T>(x: T) -> T { return x }
+fn pick<A, B>(first: bool, a: [A], b: [B], none_a: A, none_b: B) -> [B] {
+  if first && a.contains(none_a) { return [none_b] }
+  return b
+}
+fn put<T>(xs: mut [T], x: T, times: int) requires times >= 0 ensures xs.len() == old(xs).len() + times {
+  let start = xs.len()
+  for i in 0..times invariant xs.len() == start + i { xs.push(x) }
+}
+fn add<T>(xs: mut [T], x: T) ensures seq.index_of(xs, x) != none && xs.len() >= old(xs).len() {
+  if !xs.contains(x) { xs.push(x) }
+}
+fn values<V>(m: [str: V], keys: [str], other: V) -> [V] {
+  var out: [V] = []
+  for k in keys { out.push(m[k] ?? other) }
+  return out
+}
+fn or_else<T>(r: T!, other: T) -> T {
+  match r { ok(x) => return x err(_) => return other }
+}
+fn log<T>(io: Console, xs: [T], what: str) -> [T] {
+  io.print("{what}: {xs.len()}")
+  return xs
+}
+fn depth<T>(x: T, n: int) -> int {
+  if n == 0 { return 0 }
+  return 1 + depth(x, n - 1)
+}
+fn even<T>(xs: [T], n: int) -> bool {
+  if n == 0 { return xs.len() == 0 }
+  return odd(xs, n - 1)
+}
+fn odd<T>(xs: [T], n: int) -> bool {
+  if n == 0 { return xs.len() != 0 }
+  return even(xs, n - 1)
+}
+
+fn main(io: Console) {
+  let words = ["b", "a", "c", "a"]
+  io.print("{seq.index_of(words, "a") ?? -1} {seq.index_of(words, "z") ?? -1} {seq.index_of([1.5, 2.5], 2.5) ?? -1}")
+  io.print("{seq.unique(words).len()} {seq.unique([1, 1, 2]).len()} {seq.unique([[1], [1], []]).len()}")
+  let points = [Point(x: 1, y: 2), Point(x: 3, y: 4)]
+  io.print(show(seq.last(points) ?? points[0]))
+  let group = Shape.Group([Shape.Dot, Shape.Line(points[0], points[1])])
+  assert seq.index_of([Shape.Dot, group], group) == some(1)
+  assert seq.last([some(1), none]) == some(none)
+  for part in seq.chunks([1, 2, 3, 4, 5], 2) { io.write("{part.len()}:{part[0]} ") }
+  io.print("")
+
+  // Nested, with types that only a later argument tells, and deep.
+  assert same(same(same(same(same(same(same(same(same(same(same(same(same(same(same(same(same(same(same(same(same(same(same(same(7)))))))))))))))))))))))) == 7
+  assert pick(true, ["x"], [1.0], "x", 2.0) == [2.0] && pick(false, [], [true], 'x', false) == [true]
+  var xs: [str] = []
+  put(mut xs, "hi" + "!", 3)
+  add(mut xs, "hi!")
+  add(mut xs, "new")
+  let new = xs.pop()
+  assert xs.len() == 3 && new == some("new")
+  var rows = [[1]]
+  put(mut rows, [], 2)
+  put(mut rows[1], 9, 2)
+  io.print("{xs.len()} {xs[2]} {rows.len()} {rows[1].len()} {rows[2].len()}")
+  assert values(["a": points], ["a", "b"], []) == [points, []]
+  assert or_else(ok("fine"), "x") == "fine" && or_else(err("no"), 5) == 5
+  assert log(io, log(io, [true], "once"), "twice") == [true]
+  assert depth("x", 50) == 50 && even([1], 3) && odd(["x"], 4)
+}
+
+test "generic" { assert seq.unique([3, 3]) == [3] && seq.empty() == 0 }

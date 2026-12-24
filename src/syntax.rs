@@ -326,6 +326,8 @@ pub enum TyEx {
     Map(Box<TyEx>, Box<TyEx>, Pos),
     Opt(Box<TyEx>),
     Res(Box<TyEx>),
+    /// `fn(A, B) -> C`, or without the last for no result.
+    Func(Vec<TyEx>, Option<Box<TyEx>>, Pos),
 }
 
 #[derive(Clone, Debug)]
@@ -412,10 +414,12 @@ pub struct Param {
 #[derive(Clone, Debug)]
 pub enum Item {
     Use { path: String, alias: String },
-    Const { name: String, e: E },
-    Struct { name: String, fields: Vec<(String, TyEx)> },
-    Enum { name: String, variants: Vec<(String, Vec<TyEx>)> },
-    Fn { name: String, params: Vec<Param>, ret: Option<TyEx>, requires: Vec<E>, ensures: Vec<E>, body: Block, is_test: bool },
+    Const { name: String, e: E, private: bool },
+    /// The last part of a field tells whether it is private.
+    Struct { name: String, fields: Vec<(String, TyEx, bool)>, private: bool },
+    Enum { name: String, variants: Vec<(String, Vec<TyEx>)>, private: bool },
+    /// `types` are the names in `fn f<T, U>(...)`.
+    Fn { name: String, private: bool, types: Vec<String>, params: Vec<Param>, ret: Option<TyEx>, requires: Vec<E>, ensures: Vec<E>, body: Block, is_test: bool },
 }
 
 // ---------------------------------------------------------------- parser
@@ -440,7 +444,35 @@ pub fn garbles(s: &str) -> bool {
     s.chars().any(char::is_control) || find_bidi(s.as_bytes()).is_some()
 }
 
-pub fn parse(src: &[u8], file: usize) -> R<Vec<(Pos, Item)>> {
+pub type Items = Vec<(Pos, Item)>;
+
+/// Reports one error for each definition that has any. Those of the lexer, such as a string that is never closed, come alone.
+pub fn parse(src: &[u8], file: usize) -> Result<Items, Vec<Error>> {
+    let mut p = Parser { t: tokens(src, file).map_err(|e| vec![e])?, i: 0, depth: 0 };
+    let (mut items, mut errors) = (vec![], vec![]);
+    loop {
+        p.newlines();
+        if *p.peek() == T::Eof {
+            return if errors.is_empty() { Ok(items) } else { Err(errors) };
+        }
+        let (start, pos) = (p.i, p.pos());
+        match p.item().and_then(|item| p.end_statement().map(|_| item)) {
+            Ok(item) => items.push((pos, item)),
+            Err(e) => {
+                errors.push(e);
+                p.skip_item(start);
+            }
+        }
+    }
+}
+
+/// The line of every token, and its text if it is punctuation or a keyword. For `sotto fmt`.
+pub fn outline(src: &[u8]) -> R<Vec<(u32, &'static str)>> {
+    let all = tokens(src, 0)?;
+    Ok(all.iter().filter(|t| t.0 != T::Newline && t.0 != T::Eof).map(|(t, pos)| (pos.line, if let T::P(p) = t { *p } else { "" })).collect())
+}
+
+fn tokens(src: &[u8], file: usize) -> R<Vec<(T, Pos)>> {
     if let Some((at, code)) = find_bidi(src) {
         let line = src[..at].iter().filter(|c| **c == b'\n').count() as u32 + 1;
         let col = src[..at].iter().rev().take_while(|c| **c != b'\n').filter(|c| **c & 0xC0 != 0x80).count() as u32 + 1;
@@ -450,20 +482,7 @@ pub fn parse(src: &[u8], file: usize) -> R<Vec<(Pos, Item)>> {
         );
         return fail(Pos { file, line, col }, msg);
     }
-    let mut lx = Lexer { s: src, i: 0, pos: Pos { file, line: 1, col: 1 }, depth: 0 };
-    let t = lx.run(false)?;
-    let mut p = Parser { t, i: 0, depth: 0 };
-    let mut items = vec![];
-    loop {
-        p.newlines();
-        if *p.peek() == T::Eof {
-            return Ok(items);
-        }
-        let pos = p.pos();
-        let item = p.item()?;
-        items.push((pos, item));
-        p.end_statement()?;
-    }
+    Lexer { s: src, i: 0, pos: Pos { file, line: 1, col: 1 }, depth: 0 }.run(false)
 }
 
 fn describe(t: &T) -> String {
@@ -478,6 +497,23 @@ fn describe(t: &T) -> String {
 }
 
 impl Parser {
+    /// Goes to the next definition after the one that began at `start`: a line outside of all brackets that begins with its keyword.
+    fn skip_item(&mut self, start: usize) {
+        let mut open = 0;
+        self.depth = 0;
+        self.i = start;
+        while *self.peek() != T::Eof {
+            let ended = *self.peek() == T::Newline;
+            match self.next() {
+                T::P("(" | "[" | "{") => open += 1,
+                T::P(")" | "]" | "}") => open -= 1,
+                _ => {}
+            }
+            if ended && open == 0 && (self.private_ahead() || ["fn", "struct", "enum", "const", "use", "test"].iter().any(|w| self.is(w))) {
+                return;
+            }
+        }
+    }
     fn peek(&self) -> &T {
         &self.t[self.i].0
     }
@@ -568,7 +604,22 @@ impl Parser {
         Ok(out)
     }
 
+    /// `private` is not a keyword, so it can still be a name. It counts where a name or a definition follows it.
+    fn private_ahead(&self) -> bool {
+        *self.peek() == T::Id("private".into())
+            && matches!(self.t.get(self.i + 1), Some((T::Id(_) | T::P("fn" | "struct" | "enum" | "const" | "use" | "test"), _)))
+    }
+    fn private(&mut self) -> bool {
+        let private = self.private_ahead();
+        self.i += private as usize;
+        private
+    }
     fn item(&mut self) -> R<Item> {
+        let pos = self.pos();
+        let private = self.private();
+        if private && (self.is("use") || self.is("test")) {
+            return fail(pos, "`private` is for `fn`, `struct`, `enum`, `const` and fields; other modules never see a `use` or a `test`");
+        }
         if self.eat("use") {
             let path = self.plain_string()?;
             self.want("as")?;
@@ -577,16 +628,17 @@ impl Parser {
         if self.eat("const") {
             let name = self.name()?;
             self.want("=")?;
-            return Ok(Item::Const { name, e: self.expr()? });
+            return Ok(Item::Const { name, e: self.expr()?, private });
         }
         if self.eat("struct") {
             let name = self.name()?;
             let fields = self.members(|p| {
+                let private = p.private();
                 let n = p.name()?;
                 p.want(":")?;
-                Ok((n, p.ty()?))
+                Ok((n, p.ty()?, private))
             })?;
-            return Ok(Item::Struct { name, fields });
+            return Ok(Item::Struct { name, fields, private });
         }
         if self.eat("enum") {
             let name = self.name()?;
@@ -595,10 +647,16 @@ impl Parser {
                 let payload = if p.eat("(") { p.list(")", |p| p.ty())? } else { vec![] };
                 Ok((n, payload))
             })?;
-            return Ok(Item::Enum { name, variants });
+            return Ok(Item::Enum { name, variants, private });
         }
         if self.eat("fn") {
             let name = self.name()?;
+            let pos = self.pos();
+            let angle = self.eat("<");
+            let types = if angle { self.list(">", |p| p.name())? } else { vec![] };
+            if angle && types.is_empty() {
+                return fail(pos, "name a type between `<` and `>`, like `fn first<T>(xs: [T]) -> T?`");
+            }
             self.want("(")?;
             let params = self.list(")", |p| p.param())?;
             let ret = if self.eat("->") { Some(self.ty()?) } else { None };
@@ -610,7 +668,7 @@ impl Parser {
                 }
                 ensures.extend(self.clauses("ensures")?);
             }
-            return Ok(Item::Fn { name, params, ret, requires, ensures, body: self.block()?, is_test: false });
+            return Ok(Item::Fn { name, private, types, params, ret, requires, ensures, body: self.block()?, is_test: false });
         }
         if self.eat("test") {
             let pos = self.pos();
@@ -620,7 +678,7 @@ impl Parser {
             }
             let params = if self.eat("(") { self.list(")", |p| p.param())? } else { vec![] };
             let (requires, ensures) = (vec![], vec![]);
-            return Ok(Item::Fn { name, params, ret: None, requires, ensures, body: self.block()?, is_test: true });
+            return Ok(Item::Fn { name, private, types: vec![], params, ret: None, requires, ensures, body: self.block()?, is_test: true });
         }
         fail(
             self.pos(),
@@ -675,6 +733,21 @@ impl Parser {
                 let a = p.ty()?;
                 let t = if p.eat(":") { TyEx::Map(Box::new(a), Box::new(p.ty()?), pos) } else { TyEx::Arr(Box::new(a)) };
                 p.want("]")?;
+                t
+            } else if p.eat("fn") {
+                p.want("(")?;
+                let params = p.list(")", |p| match p.is("mut") {
+                    true => fail(p.pos(), "a function value cannot have a `mut` parameter; return the new value"),
+                    false => p.ty(),
+                })?;
+                let ret = if p.eat("->") { Some(Box::new(p.ty()?)) } else { None };
+                TyEx::Func(params, ret, pos)
+            } else if p.eat("(") {
+                let t = p.ty()?;
+                p.want(")")?;
+                if !matches!(t, TyEx::Func(..)) {
+                    return fail(pos, "in a type, parentheses only go around a function, like `(fn(int) -> int)?`");
+                }
                 t
             } else {
                 let n = p.name()?;

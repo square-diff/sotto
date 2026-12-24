@@ -1,4 +1,4 @@
-// error: needs the name of a function like `fn before(a: int, b: int) -> bool`
+// error: needs a function like `fn before(a: int, b: int) -> bool`
 fn main() {
   var xs = [2, 1]
   xs.sort_by(1 < 2)

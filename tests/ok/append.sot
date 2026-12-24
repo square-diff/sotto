@@ -1,0 +1,51 @@
+// `s = s + x` and `s = "{s}..."` add to `s` in place, and mean what they say.
+struct Doc { text: str, parts: [str] }
+
+fn add(out: mut str, r: str!) -> void! {
+  out = out + "<" + r? + ">"
+  return ok()
+}
+fn long(n: int) -> int {
+  var a = ""
+  var b = ""
+  var doc = Doc(text: "", parts: ["", ""])
+  for i in 0..n {
+    a = a + "x" + "y"
+    b = "{b}{i % 10}-"
+    doc.text = doc.text + "z"
+    doc.parts[i % 2] = doc.parts[i % 2] + "p"
+  }
+  return a.len() + b.len() + doc.text.len() + doc.parts[0].len()
+}
+
+fn main(io: Console, d: Declassify) {
+  var s = "a"
+  let kept = s
+  s = s + "b" + s + str(s.len())
+  assert s == "aba1" && kept == "a"
+  s = s + s
+  assert s == "aba1aba1"
+  s = "{s}|{s.len()}|{s}"
+  assert s == "aba1aba1|8|aba1aba1"
+  s = "x" + s[0..2]
+  s = s[0..1] + s
+  s = "{s}"
+  s = ("<" + s) + ">"
+  assert s == "<xxab>"
+  // An error on the way leaves the text as it was.
+  match add(mut s, err("no")) { ok => panic("added") err(_) => { } }
+  assert s == "<xxab>"
+  add(mut s, ok("1")) ?? panic("add")
+  assert s == "<xxab><1>"
+
+  let xs = ["q", "r"]
+  var ys = xs
+  ys[1] = ys[1] + "!"
+  assert xs == ["q", "r"] && ys == ["q", "r!"]
+  var key: secret str = "k"
+  key = key + "-" + key
+  key = "{key}."
+  assert d.reveal(key) == "k-k."
+  // Copying each time, this takes minutes.
+  io.print(str(long(3000000)))
+}

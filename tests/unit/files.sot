@@ -39,3 +39,20 @@ test "random and secrets" (r: Random, d: Declassify) {
   assert 1 <= n && n <= 6
   assert d.reveal(r.bytes(4)).len() == 4
 }
+
+fn piece(fs: Files, from: int, count: int) -> str { return fs.read_at("f", from, count) ?? "failed" }
+
+test "a piece of a file" (fs: Files) {
+  fs.write("f", "0123456789") ?? panic("write")
+  assert piece(fs, 0, 3) == "012" && piece(fs, 3, 3) == "345" && piece(fs, 8, 3) == "89" && piece(fs, 0, 10) == "0123456789"
+  assert piece(fs, 10, 3) == "" && piece(fs, 0x7fffffffffffffff, 1) == "" && piece(fs, 4, 0) == ""
+  // A huge count takes no more memory than the file.
+  assert piece(fs, 1, 0x7fffffffffffffff) == "123456789" && piece(fs.readonly(), 9, 5) == "9"
+  for bad in [[-1, 1], [0, -1]] {
+    match fs.read_at("f", bad[0], bad[1]) { ok(_) => panic("negative") err(_, kind) => assert kind == ErrorKind.Invalid }
+  }
+  fs.make_dir("d") ?? panic("make_dir")
+  match fs.read_at("d", 0, 5) { ok(_) => panic("directory") err(_, kind) => assert kind == ErrorKind.Invalid }
+  match fs.read_at("../f", 0, 5) { ok(_) => panic("outside") err(_, kind) => assert kind == ErrorKind.Denied }
+  match fs.read_at("none", 0, 5) { ok(_) => panic("missing") err(_, kind) => assert kind == ErrorKind.Missing }
+}

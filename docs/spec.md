@@ -37,9 +37,11 @@ Its goals, and the mechanism behind each:
 | `void` | no value; only as a return type or in `void!` |
 | `[T]` | growable array |
 | `[K: V]` | hash map, iterated in insertion order; `K` is `int` or `str` |
+| `fn(A, B) -> C` | a function (section 3) |
 | `T?` | optional: `some(x)` or `none` |
-| `T!` | result: `ok(x)` or `err(message)`; the message is a `str` |
-| `secret T` | secret value; `T` is `int`, `bool` or `str` |
+| `T!` | result: `ok(x)` or `err(message, kind)`; the message is a `str`, the kind an `ErrorKind` |
+| `ErrorKind` | built-in enum of error kinds (section 10), unless the module has its own |
+| `secret T` | secret value of any type but a capability; `secret [T]` is the same type as `[secret T]` |
 | `Name` | struct or enum; `alias.Name` from an imported module |
 | `Console Files Net Env Clock Random Declassify` | capabilities (section 8) |
 | `Response Request` | structs that go with `Net`, unless the module has its own |
@@ -48,7 +50,7 @@ Its goals, and the mechanism behind each:
 
 All types are values. Assigning, passing or returning behaves as a copy; changing one copy never changes another. Copies are shared until written to, so they are cheap. There are no references and no reference cycles.
 
-There are no implicit conversions except `T` to `secret T`, and that one never applies inside another type (`[int]` is not `[secret int]`) or to a `mut` argument.
+There are no implicit conversions except `T` to `secret T`. It works for whole arrays (`[int]` to `[secret int]`), but not inside other types (`int?` does not become `secret int?`) or for a `mut` argument.
 
 ## 3. Declarations
 
@@ -72,7 +74,7 @@ Module files must live in or below the directory of the file being compiled.
 
 ### Tests
 
-`sotto test` runs the tests of the file it is given and of every module that it imports, except those of the standard library. Each test is a process of its own, and fails when it runs for over 10 seconds. It may take any capability, each at most once:
+`sotto test` runs the tests of the file it is given and of every module that it imports, except those of the standard library. With a text after the file it runs only those with that text in their name, and exits with 1 if there are none. Each test is a process of its own, and fails when it runs for over 10 seconds. It may take any capability, each at most once:
 
 | | In a test |
 |---|---|
@@ -85,7 +87,50 @@ Module files must live in or below the directory of the file being compiled.
 
 `reply`, `sent`, `printed`, `set` and `set_args` are errors anywhere but directly in the body of a `test`. On macOS the kernel also keeps a test from the network and from files outside its directory.
 
-Declarations may appear in any order. Fields and variants are separated by commas or newlines. Every top-level name in a module must be unique, and may not reuse a built-in type or function name. A struct may not exceed 64 KB, not counting what its strings, arrays, maps and enums point to. It may not contain itself directly or through `?`, `!` or another struct; go through an array, a map or an enum. Everything in a module can be used by its importers.
+Declarations may appear in any order. Fields and variants are separated by commas or newlines. Every top-level name in a module must be unique, and may not reuse a built-in type or function name. A struct may not exceed 64 KB, not counting what its strings, arrays, maps and enums point to. It may not contain itself directly or through `?`, `!` or another struct; go through an array, a map or an enum. Everything in a module can be used by its importers, except what is `private`:
+
+```
+private const LIMIT = 100
+private fn check(n: int) -> bool { return n <= LIMIT }
+struct Account { owner: str, private balance: int }
+```
+
+`private` goes before `fn`, `struct`, `enum`, `const` or a field of a struct. Other modules cannot name a private definition, nor read, change or give a private field. So only its own module can make a struct that has one. They can still hold, pass on and compare such values, and `match` on an enum with a private name that a function gave them. Contracts and tests of the module itself see everything. `private` is not a keyword, so it can also be a name.
+
+### Generic functions
+
+```
+fn index_of<T>(xs: [T], x: T) -> int? {
+  for i in 0..xs.len() { if xs[i] == x { return some(i) } }
+  return none
+}
+let at = index_of(["a", "b"], "b")   // T is str
+```
+
+- The arguments of a call tell what each type parameter is, from left to right, so each must be in the type of a parameter. An argument without a type of its own, like `[]` or `none`, tells nothing. Types cannot be given at the call.
+- A type parameter stands for any type that `==` can compare. So it cannot be or hold a secret, a result, a function or a capability. It cannot be the key of a map.
+- The body is checked once, where it is written, and must work for every such type. A value of type `T` can be stored, passed on and compared with `==` and `!=`.
+- The compiler makes a version for each type in use, up to 100 for one function, so a generic function is as fast as one written by hand. `sotto prove` counts a check as proved if it is proved in every version.
+- `sort_by` does not take a generic function, and `main` cannot be one.
+
+### Function values
+
+```
+fn is_open(o: Order) -> bool { return o.open }
+fn keep<T>(xs: [T], wanted: fn(T) -> bool) -> [T] { ... if wanted(x) { out.push(x) } ... }
+struct Rule { name: str, holds: fn(Order) -> bool }
+
+keep(orders, is_open)
+rule.holds(order)
+let table = ["add": add, "mul": mul]         // [str: fn(int, int) -> int]
+```
+
+- The name of a function, without a call, is a value of the type `fn(A, B) -> C`. It can be passed, stored, returned and called. `fn(A)` gives nothing back, and `(fn(A) -> B)?` is an optional function.
+- It holds nothing but the function. There are no closures and no functions inside functions.
+- A function that takes a capability cannot be a value. So a function value can only compute, and what `sotto audit` shows is complete.
+- A function that is generic, has a `mut` parameter or a `requires`, or is built in cannot be a value either.
+- The types must match exactly, also in what is secret: `fn(secret str) -> secret str` is not a `fn(secret str) -> str`. A function cannot be secret, and one from a field of a secret struct cannot be called.
+- Function values cannot be compared, printed or called in a contract. The `ensures` of a function is not known when it is called as a value.
 
 ## 4. Statements
 
@@ -127,10 +172,10 @@ match shape {
   _ => { }
 }
 match opt { some(x) => { } none => { } }
-match res { ok(x) => { } err(msg) => { } }
+match res { ok(x) => { } err(msg) => { } }          // or err(msg, kind)
 ```
 
-Works on enums, optionals and results. Each arm is a block or one statement. Arms are separated by newlines, and must cover every case or end with `_`. A payload variant must bind every field. For `void!`, write `ok => ...`.
+Works on enums, optionals and results. Each arm is a block or one statement. Arms are separated by newlines, and must cover every case or end with `_`. A payload variant must bind every field, except that `err` may leave out the kind. For `void!`, write `ok => ...`.
 
 ### Contracts
 
@@ -176,7 +221,7 @@ Operands evaluate left to right. `&&`, `||` and `??` evaluate the right side onl
 - Integer `+ - * / %` and negation trap on overflow and on division by zero. `/` truncates toward zero, and `%` takes the sign of the left side. `+% -% *%` wrap instead.
 - `<<` drops high bits. `>>` keeps the sign. The shift amount must be 0 to 63, or the program traps.
 - `+` also joins strings.
-- `==` and `!=` compare whole values of the same type: `int float bool str`, and any array, map, optional, struct or enum made of comparable parts. Maps ignore order. Types that hold a secret, a result or a capability cannot be compared. `<` and friends work on `int float str`; strings compare by byte.
+- `==` and `!=` compare whole values of the same type: `int float bool str`, and any array, map, optional, struct or enum made of comparable parts. Maps ignore order. Types that hold a secret, a result, a function or a capability cannot be compared. `<` and friends work on `int float str`; strings compare by byte.
 - `x[i]` on an array traps when out of range. On a `str` it gives the byte as an `int`. On a map it gives `V?`.
 - `x[a..b]` copies part of an array or string. Either end may be left out. It traps unless `0 <= a <= b <= len`.
 - `[1, 2]` array; `[0; n]` n copies of a value; `["a": 1]` map; `[]` and `[:]` empty, where the type is known.
@@ -187,7 +232,7 @@ Operands evaluate left to right. `&&`, `||` and `??` evaluate the right side onl
 
 ### Changing values
 
-`xs.push(v)`, `xs.pop()`, `xs.sort()`, `xs.sort_by(f)`, `m.remove(k)` and calls that pass a `mut` argument change a variable. Two rules keep that easy to follow:
+`xs.push(v)`, `xs.pop()`, `xs.insert(i, v)`, `xs.reverse()`, `xs.sort()`, `xs.sort_by(f)`, `m.remove(k)` and calls that pass a `mut` argument change a variable. Two rules keep that easy to follow:
 
 - They may only be the whole expression of a statement, `let`/`var`, assignment, `return` or `match`, optionally followed by `?` or `??`.
 - A variable passed as `mut` may not appear in any other argument of the same call.
@@ -210,12 +255,12 @@ Changes made through a `mut` parameter are visible to the caller at once, whatev
 | `fixed(x, n)` | text of a float with `n` decimals |
 | `select(c, a, b)` | `a` if `c` else `b`; both evaluated, no branch. `c` is `secret bool`; `a`, `b` are `int` or `bool`. The result is secret. |
 | `panic(msg)` | stops the program |
-| `some(x) none ok(x) ok() err(msg)` | optionals and results |
+| `some(x) none ok(x) ok() err(msg) err(msg, kind)` | optionals and results |
 
 ## 7. Built-in methods
 
 - `str`: `len()`, `find(sub) -> int?` (first match), `contains(sub)`, `starts_with(p)`, `ends_with(p)`, `split(sep) -> [str]` (traps on an empty separator), `replace(from, to)` (every match; traps on an empty `from`), `trim()` (ASCII whitespace), `lower()`, `upper()` (ASCII only), `pad_left(n)`, `pad_right(n)` (add spaces up to `n` bytes)
-- `[T]`: `len()`, `push(v)`, `pop() -> T?`, `sort()` (ascending, for `int float str`, never secrets), `sort_by(before)`; `join(sep) -> str` for `[str]`
+- `[T]`: `len()`, `contains(v)` (for elements that `==` works on), `push(v)`, `pop() -> T?`, `insert(i, v)` (before the element at `i`, or at the end when `i` is `len()`), `reverse()`, `sort()` (ascending, for `int float str`, never secrets), `sort_by(before)`; `join(sep) -> str` for `[str]`
 - `[K: V]`: `len()`, `has(k)`, `keys() -> [K]`, `remove(k) -> V?`; `m[k] = v` inserts or replaces, and a replaced key keeps its position
 
 A value in a map is changed by reading it, changing the copy and storing it: `var v = m[k] ?? []`, `v.push(x)`, `m[k] = v`. The compiler does this in place, without copying the value, when all of these hold. Otherwise the result is the same, but each round copies the value.
@@ -224,7 +269,7 @@ A value in a map is changed by reading it, changing the copy and storing it: `va
 - Both write the key the same way, without a call in it: `m[word]`, `m[p.name]`, `m["{a}-{b}"]`. For `m[s.lower()]`, use a `let` first.
 - Between them nothing mentions the variable that holds the map or changes the key, and nothing can leave: no `return`, no `?`, and no `break` or `continue` but in a loop of its own.
 
-`xs.sort_by(before)` takes the name of a function, `before` or `alias.before`, with two parameters of the element type and the result `bool`: whether `a` goes before `b`. It cannot have a `requires`, and the elements cannot hold a capability. Equal elements keep their order. If the function contradicts itself, the order is unspecified, but no element is lost.
+`xs.sort_by(before)` takes a function, by name or as a value, with two parameters of the element type and the result `bool`: whether `a` goes before `b`. It cannot have a `requires`, and the elements cannot hold a capability. Equal elements keep their order. If the function contradicts itself, the order is unspecified, but no element is lost.
 
 ## 8. Capabilities
 
@@ -239,14 +284,16 @@ fn main(io: Console, fs: Files) -> void! { ... }
 | Capability | Methods |
 |---|---|
 | `Console` | `print(s)` adds a newline, `write(s)`, `error(s)` to stderr with a newline, `read_line() -> str?` without the newline, `read_secret() -> secret str?` with terminal echo off |
-| `Files` | `read(p) -> str!`, `read_secret(p) -> secret str!`, `write(p, s) -> void!`, `append(p, s) -> void!`, `rename(from, to) -> void!`, `remove(p) -> void!` (files only), `make_dir(p) -> void!`, `remove_dir(p) -> void!` (empty only), `exists(p) -> bool`, `is_file(p) -> bool`, `is_dir(p) -> bool`, `is_link(p) -> bool`, `size(p) -> int!` in bytes (files only), `modified(p) -> int!` Unix time in ms, `list(p) -> [str]!` sorted bare names, `only(dir) -> Files!`, `readonly() -> Files` |
-| `Net` | `get(url) -> Response!`, `send(method, url, headers, body) -> Response!`, `only(host) -> Net!`, `none() -> Net`, `timeout(ms) -> Net`, `with_header(name, value, d) -> Net!` |
+| `Files` | `read(p) -> str!`, `read_at(p, from, count) -> str!` up to `count` bytes from byte `from`, `read_secret(p) -> secret str!`, `write(p, s) -> void!`, `append(p, s) -> void!`, `rename(from, to) -> void!`, `remove(p) -> void!` (files only), `make_dir(p) -> void!`, `remove_dir(p) -> void!` (empty only), `exists(p) -> bool`, `is_file(p) -> bool`, `is_dir(p) -> bool`, `is_link(p) -> bool`, `size(p) -> int!` in bytes (files only), `modified(p) -> int!` Unix time in ms, `list(p) -> [str]!` sorted bare names, `only(dir) -> Files!`, `readonly() -> Files` |
+| `Net` | `get(url) -> Response!`, `send(method, url, headers, body) -> Response!`, `get_all(urls) -> [Response!]`, `send_all(requests) -> [Response!]`, `only(host) -> Net!`, `none() -> Net`, `timeout(ms) -> Net`, `with_header(name, value, d) -> Net!` |
 | `Env` | `args() -> [str]` without the program name, `get(name) -> str?`, `secret(name) -> secret str?`, `only(names) -> Env` |
 | `Clock` | `now() -> int` Unix time in ms, `ticks() -> int` monotonic ns, `sleep(ms)`, which returns at once when `ms` is not above 0 |
 | `Random` | `int(lo, hi) -> int` with both ends included, `bytes(n) -> secret str`; from the operating system's secure generator |
-| `Declassify` | `reveal(x)` turns `secret T` into `T` |
+| `Declassify` | `reveal(x)` turns `secret T` into `T`, and `[secret T]` into `[T]` |
 
 `fs.only(dir)` gives a `Files` whose paths are relative to `dir` and cannot leave it. The directory is opened once; each path is then resolved beneath it one component at a time, and absolute paths, `..` components and symbolic links are refused, so there is nothing to race. `dir` itself follows the rules of the `Files` it came from. `readonly()` refuses `write`, `append`, `rename`, `remove`, `make_dir` and `remove_dir`. Neither can be undone. A path containing a zero byte is always an error. `exists` and `is_…` are false for a refused path.
+
+`read_at` gives fewer than `count` bytes only at the end of the file, and `""` after it. It works on ordinary files, not on pipes. Each call opens the file again, so if the file is replaced between two calls, the second reads the new one. The same holds for `std/lines`.
 
 `rename` replaces a file at `to` in one step: others see the old one or the new one, never a part. It does not wait for the disk, and it fails between file systems. Both paths follow the rules above. A link is itself moved or replaced, also when a `/` follows its name, and a confined `Files` refuses to move a link. Without confinement, everything but `rename`, `remove`, `remove_dir` and `is_link` follows links. A confined `Files` can tell with `is_link` that a name is a link, and nothing more.
 
@@ -270,6 +317,7 @@ A literal name like that is a compile error, and one that is worked out at run t
 - `none()` gives a `Net` that refuses every request, for a function that asks for a `Net` it should not need.
 - `with_header(name, value, d)` gives a `Net` that adds a header to every request. The value may be secret, and no method gives it back. It takes a `Declassify` because the value leaves the program, and works only on a `Net` with a single origin that is `https` or this machine. That host sees the value and could repeat it in a response, which is public.
 - `get` follows up to 10 redirects, each checked against the same limits, and never from `https` to `http`. `send` returns a redirect as it is, whatever the method. The path is sent as written, `..` included.
+- `get_all` and `send_all` are like `get` and `send` for each element of an array, but up to 10 run at a time. They return when all are done, with the answers in the order of the requests. One that fails does not stop the others, and each follows all the rules here on its own. Its time limit runs from when it starts, not while it waits for its turn. All answers are in memory together. `Request { method: str, url: str, headers: [str: str], body: str }` is known in every module, like `Response`.
 - `host`, `content-length`, `transfer-encoding`, `connection`, `expect`, `upgrade`, `te`, `trailer` and `proxy-…` cannot be set, and no header can hold a line break or be only spaces.
 - Certificates are always checked, with TLS 1.2 or later. There is no way to turn that off.
 - `timeout(ms)` gives a `Net` whose requests fail after `ms` milliseconds in total, redirects included. It can only shorten the limit. An `ms` that is not above 0 is a trap.
@@ -279,6 +327,16 @@ A literal name like that is a compile error, and one that is worked out at run t
 `std/sha256` has `hash(s) -> str`, the lowercase hex SHA-256 of public text, which needs no `Declassify`. `sha256`, `hmac` and `hex` take secrets and give secrets.
 
 `std/http` has `encode(s) -> str`, which makes text safe as one part of a URL. `std/json` has `parse`, `text`, `quote`, `at`, `str_at`, `int_at`, `float_at`, `bool_at` and `list_at`. A whole number that does not fit an `int` becomes a `Num`. The last of two equal keys wins. Input nested over 200 deep is refused. Strings are bytes, so invalid UTF-8 passes through. Parsed JSON can take 50 times the memory of its text.
+
+`std/base64` has `encode` and `decode` for the usual alphabet with `=`, `encode_url` and `decode_url` for `-` and `_`, where `=` may be missing, and `encode_secret`, which no branch or address in it depends on. `decode` is strict: no spaces or line breaks, and only one text for the same bytes.
+
+`std/csv` has `parse(s)`, `parse_with(s, sep)`, `records(s)` and `text(rows)`. Rows end with `\n`, `\r\n` or `\r`. Blank lines are skipped, and so is a byte order mark. A quote inside a field without quotes is an ordinary character. `records` refuses a row that is longer or shorter than the first, and two equal names. `text` writes commas and `\n`. It does not change fields that a spreadsheet would run as a formula, those that begin with `=`, `+`, `-` or `@`.
+
+`std/time` has `text`, `day_text`, `parse`, `day`, `date`, `days_in` and the constants `SECOND`, `MINUTE`, `HOUR` and `DAY`. All of it is UTC: there are no time zones, except that `parse` takes an offset like `+02:00`. A time without `Z` or an offset is an error. Years outside 0 to 9999 have a sign and at least six digits in `text`, and `parse` does not read them.
+
+Bad input gives an error of the kind `Invalid` in all three.
+
+`std/lines` has `open(path) -> Lines` and `next(fs, mut file) -> str?!`, which gives the next line without its `\n` or `\r\n`, and `none` after the last. It holds 256 KB and the current line in memory. `open` reads nothing, so a missing file shows at the first `next`.
 
 ### The kernel
 
@@ -291,13 +349,30 @@ A value of type `secret T` cannot affect anything public, except through `Declas
 - Operators with a secret operand give a secret result. `secret int` allows `+ - * +% -% *% & | ^ ~ << >>` and comparisons. Arithmetic on secrets always wraps, because a trap would leak. Shift amounts must be public. `/` and `%` are not allowed.
 - `secret bool` allows `! && || == !=`. With a secret on the left, both sides are evaluated.
 - `secret str` allows `+`, `==`, `!=`, `len()`, `[i]`, `[a..b]` and interpolation into a string, which makes the result secret. `secret int` and `secret bool` have no text form, because its length would leak. `byte(n)` of a secret keeps the low 8 bits. **Length is public.**
+- `secret [T]` is an array of secrets. Its length is public, so it can be indexed, sliced, looped over and changed like any other array.
+- A field of a `secret` struct is secret, and can be read and changed. `secret [Order]` and `secret Order` protect records about people the way `secret str` protects a key.
+- Any other `secret T`, such as a secret `float`, enum, map or `T?` inside a secret struct, can only be stored, passed on, replaced or revealed as a whole. Whether an optional is there and which case an enum is are secret too.
 - A secret cannot be the condition of `if`, `while` or `assert`, an index, a bound, a repeat count, a map key, or an argument where a public type is expected. Use `select` to choose.
 - Because of this no branch or address depends on a secret. Equality of secret strings takes the same time wherever they differ.
-- Heap memory that held a secret is wiped when freed. Copies in registers and on the stack are not. Core dumps are off.
+- Heap memory that held a secret is wiped when freed, except text that was public before the struct or array around it became secret. Copies in registers and on the stack are not. Core dumps are off.
 
 ## 10. Failure
 
-A trap prints `trap: place: reason`, where the place is usually `file:line:col`, to stderr and exits with code 101. It cannot be caught. Traps: overflow, division by zero, bad index or slice, failed `assert`, `panic`, failed conversion, running out of memory or stack.
+An error has a message for people and an `ErrorKind` for code. `?` passes on both, and `err(msg)` alone has the kind `Other`.
+
+| Kind | From `Files` and `Net` |
+|---|---|
+| `Missing` | no such file or directory |
+| `Denied` | the system, or a limit such as `only`, `readonly` or `https`, does not allow it |
+| `Exists` | something is already there, or a directory to remove is not empty |
+| `Invalid` | the request makes no sense: a bad URL or header, or a directory read as a file |
+| `Timeout` | it took too long |
+| `Unreachable` | the host has no address, does not answer, or the connection broke |
+| `Other` | anything else |
+
+`std/json` gives `Invalid` for bad text and for a value of another type, and `Missing` when nothing is at a path. A later version may add kinds, so end a `match` on one with `_`.
+
+A trap prints `trap: place: reason`, where the place is usually `file:line:col`, to stderr and exits with code 101. Below it are the calls that led there, innermost first, one a line, like ``  in `load`, called from main.sot:12:7``. Of more than 20 it shows the first 10 and the last 5. Running out of memory or stack shows no calls. A trap cannot be caught. Traps: overflow, division by zero, bad index or slice, failed `assert`, `panic`, failed conversion, running out of memory or stack.
 
 ## 11. Commands
 
@@ -305,7 +380,8 @@ A trap prints `trap: place: reason`, where the place is usually `file:line:col`,
 sotto run file.sot [args]
 sotto build file.sot [-o out]
 sotto check file.sot
-sotto test file.sot       // its tests, and those of the modules it imports
+sotto test file.sot [text] // its tests, and those of the modules it imports
+sotto fmt file.sot ...    // indent files
 sotto prove file.sot      // which checks are proved, and which run
 sotto audit file.sot      // what the program can touch, and where
 sotto diff old.sot new.sot // what changed between two versions of a program
@@ -316,7 +392,11 @@ sotto guide               // the language on one page
 
 Options go before the file. `--json` prints errors, test results, proofs, audits and differences as one JSON object. `--doubt`, for `run`, `build`, `test` and `emit`, keeps the proved checks too, and says `the prover was wrong` if one of them fails. `--allow Console,Files=dir` makes `run`, `build`, `check` and `audit` refuse a program whose `main` asks for any other capability; `Files=dir` also confines `Files` to that directory, and `Net=host` limits `Net` to that host. Use it to run code you have not read.
 
-Compile errors look like `file:line:col: error: message` and exit with 1. Independent type errors are all reported in one go. A syntax error, or a module that cannot be read, stops the compiler and is reported alone.
+Compile errors look like `file:line:col: error: message` and exit with 1. Independent type errors are all reported in one go. Syntax errors come before those: one for each definition of a file that has any. A string or bracket that is never closed, or a module that cannot be read, is reported alone.
+
+`sotto check` also gives warnings, which do not change its exit code: for code that can never run, and for functions of the main file that neither `main` nor a test uses. With `--json` they are in `warnings`. It proves only what a `prove` asks for; `sotto prove` tells about the rest.
+
+`sotto fmt` indents each file by its brackets, two spaces a level, removes spaces at the end of lines and leaves one empty line where there are several. It does not move code or comments between lines, or change spaces inside them. It prints the names of the files it changed, and leaves a file with a syntax error alone.
 
 ### Audit
 
@@ -388,4 +468,4 @@ chmod +x .git/hooks/pre-merge-commit
 
 ## 12. Not in 0.8
 
-Generics, closures, methods on your own types, threads, HTTP servers and other network protocols, private module members, a package manager.
+Generic structs and enums, bounds on type parameters, closures, methods on your own types, threads, HTTP servers and other network protocols, a package manager.

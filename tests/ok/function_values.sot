@@ -1,0 +1,101 @@
+// Functions passed, stored, picked and called.
+use "lib/seq.sot" as seq
+
+struct Order { id: int, by: str, open: bool }
+struct Rule { name: str, holds: fn(Order) -> bool, next: [Rule] }
+enum Step { Stop, Go(fn(int) -> int), Both(fn(int) -> int, (fn(int) -> int)?) }
+
+fn double(n: int) -> int { return n * 2 }
+fn square(n: int) -> int { return n * n }
+fn less(n: int) -> int { return n - 1 }
+fn is_open(o: Order) -> bool { return o.open }
+fn is_anns(o: Order) -> bool { return o.by == "ann" }
+fn id_of(o: Order) -> int { return o.id }
+fn by_name(a: Order, b: Order) -> bool { return a.by < b.by }
+fn is_by(o: Order, who: str) -> bool { return o.by == who }
+fn words(s: str) -> [str] { return s.split(" ") }
+fn number(s: str) -> int! {
+  return ok(parse_int(s) ?? return err("`{s}` is not a number", ErrorKind.Invalid))
+}
+
+fn keep<T>(xs: [T], wanted: fn(T) -> bool) -> [T] {
+  var out: [T] = []
+  for x in xs { if wanted(x) { out.push(x) } }
+  return out
+}
+fn keep_with<T, C>(xs: [T], with: C, wanted: fn(T, C) -> bool) -> [T] {
+  var out: [T] = []
+  for x in xs { if wanted(x, with) { out.push(x) } }
+  return out
+}
+fn map<A, B>(xs: [A], f: fn(A) -> B) -> [B] {
+  var out: [B] = []
+  for x in xs { out.push(f(x)) }
+  return out
+}
+fn try_map<A, B>(xs: [A], f: fn(A) -> B!) -> [B]! {
+  var out: [B] = []
+  for x in xs { out.push(f(x)?) }
+  return ok(out)
+}
+fn fold<A, B>(xs: [A], start: B, f: fn(B, A) -> B) -> B {
+  var sum = start
+  for x in xs { sum = f(sum, x) }
+  return sum
+}
+fn add(a: int, b: int) -> int { return a + b }
+fn sorted<T>(xs: [T], before: fn(T, T) -> bool) -> [T] {
+  var out = xs
+  out.sort_by(before)
+  return out
+}
+fn twice(f: fn(int) -> int, n: int) -> int { return f(f(n)) }
+fn apply(f: fn(fn(int) -> int, int) -> int, g: fn(int) -> int) -> int { return f(g, 3) }
+fn pick(n: int) -> fn(int) -> int {
+  if n == 0 { return double }
+  return square
+}
+fn passes(rule: Rule, o: Order) -> bool {
+  if !rule.holds(o) { return false }
+  for r in rule.next { if !passes(r, o) { return false } }
+  return true
+}
+fn run(s: Step, n: int) -> int {
+  match s {
+    Stop => return n
+    Go(f) => return f(n)
+    Both(f, g) => {
+      let last = g ?? less
+      return last(f(n))
+    }
+  }
+}
+fn nothing() { }
+
+fn main(io: Console) {
+  let orders = [Order(id: 1, by: "cy", open: true), Order(id: 2, by: "ann", open: false), Order(id: 3, by: "ann", open: true)]
+  io.print("{map(keep(orders, is_open), id_of).len()} {map(sorted(orders, by_name), id_of)[2]} {keep_with(orders, "cy", is_by).len()}")
+  io.print("{map(["a b", "c"], words)[0][1]} {fold([1, 2, 3], 10, add)} {fold(map([1, 2], double), 0, add)}")
+  match try_map(["1", "x"], number) { ok(_) => io.print("ok") err(why, kind) => io.print("{why} {kind == ErrorKind.Invalid}") }
+  assert (try_map(["1", "2"], number) ?? []) == [1, 2]
+
+  // Variables, maps, arrays, results of calls, and functions of another module.
+  let table = ["double": double, "square": square]
+  var f = table["square"] ?? double
+  io.write("{f(5)} ")
+  f = double
+  io.write("{f(5)} {pick(1)(4)} {[double, square][1](6)} {twice(pick(0), 3)} {apply(twice, square)} ")
+  let empty = seq.empty
+  io.print("{empty()} {(table["none"] ?? less)(1)}")
+  let maybe: (fn(int) -> int)? = none
+  io.print("{(maybe ?? square)(3)} {run(Step.Go(double), 4)} {run(Step.Both(double, none), 4)} {run(Step.Both(less, some(square)), 4)} {run(Step.Stop, 4)}")
+
+  let rule = Rule(name: "ann's open", holds: is_open, next: [Rule(name: "ann's", holds: is_anns, next: [])])
+  for o in orders { io.write("{passes(rule, o)} ") }
+  var fs = [square, double]
+  fs.push(less)
+  fs.reverse()
+  io.print("{fs.len()} {fs[0](1)}")
+  let quiet: fn() = nothing
+  quiet()
+}

@@ -1,0 +1,167 @@
+// Dates and times in UTC. A moment is an `int`, the milliseconds since 1970, as `clock.now()` gives it.
+// The Gregorian calendar holds for all years, and no day has a leap second.
+
+const SECOND = 1000
+const MINUTE = 60000
+const HOUR = 3600000
+const DAY = 86400000
+
+// `weekday` is 1 for Monday to 7 for Sunday.
+struct Date { year: int, month: int, day: int, hour: int, minute: int, second: int, ms: int, weekday: int }
+
+fn date(at: int) -> Date {
+  let rest = below(at, DAY)
+  let days = whole(at, DAY)
+  // Years that begin in March have their leap day at the end, and 400 of them always have 146097 days.
+  let since = days + 719468
+  let era = whole(since, 146097)
+  let n = below(since, 146097)
+  let y = (n - n / 1460 + n / 36524 - n / 146096) / 365
+  let in_year = n - (365 * y + y / 4 - y / 100)
+  let m = (5 * in_year + 2) / 153
+  let month = if m < 10 { m + 3 } else { m - 9 }
+  return Date(
+    year: era * 400 + y + (if month <= 2 { 1 } else { 0 }), month: month, day: in_year - (153 * m + 2) / 5 + 1,
+    hour: rest / HOUR, minute: rest % HOUR / MINUTE, second: rest % MINUTE / SECOND, ms: rest % SECOND,
+    weekday: below(days + 3, 7) + 1
+  )
+}
+
+// Midnight at the start of a day, for years 0 to 9999. Add `9 * time.HOUR` for nine o'clock.
+fn day(year: int, month: int, day: int) -> int! {
+  if year < 0 || year > 9999 || month < 1 || month > 12 || day < 1 || day > days_in(year, month) {
+    return err("there is no day {year}-{two(month)}-{two(day)}", ErrorKind.Invalid)
+  }
+  let y = if month <= 2 { year - 1 } else { year }
+  let m = if month <= 2 { month + 9 } else { month - 3 }
+  let era = whole(y, 400)
+  let n = below(y, 400)
+  let days = era * 146097 + n * 365 + n / 4 - n / 100 + (153 * m + 2) / 5 + day - 1
+  return ok((days - 719468) * DAY)
+}
+
+fn days_in(year: int, month: int) -> int {
+  if month == 2 {
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    return if leap { 29 } else { 28 }
+  }
+  return if month == 4 || month == 6 || month == 9 || month == 11 { 30 } else { 31 }
+}
+
+// Like `2026-01-31`.
+fn day_text(at: int) -> str {
+  let d = date(at)
+  return "{year_text(d.year)}-{two(d.month)}-{two(d.day)}"
+}
+
+// Like `2026-01-31T09:30:00Z`, with milliseconds if there are any.
+fn text(at: int) -> str {
+  let d = date(at)
+  let part = if d.ms == 0 { "" } else { "." + digits(d.ms, 3) }
+  return "{day_text(at)}T{two(d.hour)}:{two(d.minute)}:{two(d.second)}{part}Z"
+}
+
+// Reads `2026-01-31`, or `2026-01-31T09:30:00Z` with any offset like `+02:00` for the `Z`.
+// What is smaller than a millisecond is left out.
+fn parse(s: str) -> int! {
+  var at = 0
+  let year = number(s, mut at, 4, "")?
+  let month = number(s, mut at, 2, "-")?
+  let date = number(s, mut at, 2, "-")?
+  let start = day(year, month, date)?
+  if at == s.len() { return ok(start) }
+  if s[at] != 'T' && s[at] != 't' && s[at] != ' ' { return bad(s) }
+  at += 1
+  let hour = number(s, mut at, 2, "")?
+  let minute = number(s, mut at, 2, ":")?
+  let second = number(s, mut at, 2, ":")?
+  if hour > 23 || minute > 59 || second > 59 { return err("there is no time {s[11..19]}", ErrorKind.Invalid) }
+  var ms = 0
+  if at < s.len() && s[at] == '.' {
+    at += 1
+    let from = at
+    var worth = 100
+    while at < s.len() && s[at] >= '0' && s[at] <= '9' {
+      ms += (s[at] - '0') * worth
+      worth = worth / 10
+      at += 1
+    }
+    if at == from { return bad(s) }
+  }
+  if at >= s.len() { return err("`{s}` needs a `Z` or an offset like `+02:00` at the end", ErrorKind.Invalid) }
+  let sign = s[at]
+  at += 1
+  var offset = 0
+  if sign == '+' || sign == '-' {
+    let hours = number(s, mut at, 2, "")?
+    let minutes = number(s, mut at, 2, ":")?
+    if hours > 23 || minutes > 59 { return bad(s) }
+    offset = hours * HOUR + minutes * MINUTE
+    if sign == '-' { offset = -offset }
+  } else if sign != 'Z' && sign != 'z' {
+    return bad(s)
+  }
+  if at != s.len() { return bad(s) }
+  return ok(start + hour * HOUR + minute * MINUTE + second * SECOND + ms - offset)
+}
+
+private fn bad(s: str) -> int! { return err("`{s}` is not a time like `2026-01-31T09:30:00Z`", ErrorKind.Invalid) }
+
+// Steps over `before` and then so many digits.
+private fn number(s: str, at: mut int, count: int, before: str) -> int! {
+  if at < 0 || at + before.len() + count > s.len() || s[at..at + before.len()] != before { return bad(s) }
+  at += before.len()
+  var n = 0
+  for i in at..at + count {
+    if s[i] < '0' || s[i] > '9' { return bad(s) }
+    n = n * 10 + s[i] - '0'
+  }
+  at += count
+  return ok(n)
+}
+
+// Division that rounds down, and what is left, also before 1970.
+private fn whole(a: int, b: int) -> int requires b > 0 { return if a % b < 0 { a / b - 1 } else { a / b } }
+private fn below(a: int, b: int) -> int requires b > 0 { return if a % b < 0 { a % b + b } else { a % b } }
+
+private fn digits(n: int, count: int) -> str {
+  let s = str(n)
+  return if s.len() >= count { s } else { "000000"[0..min(count - s.len(), 6)] + s }
+}
+private fn two(n: int) -> str { return digits(n, 2) }
+private fn year_text(y: int) -> str {
+  if y >= 0 && y <= 9999 { return digits(y, 4) }
+  return if y < 0 { "-" + digits(-y, 6) } else { "+" + digits(y, 6) }
+}
+
+test "both ways" {
+  for s in ["1970-01-01", "2026-01-31", "2024-02-29", "2000-02-29", "1900-02-28", "0000-01-01", "0000-02-29", "9999-12-31", "1969-12-31"] {
+    let at = parse(s) ?? panic(s)
+    assert day_text(at) == s && text(at) == s + "T00:00:00Z" && (parse(text(at)) ?? 1) == at
+  }
+  assert (parse("2026-01-31T09:30:00.5Z") ?? 0) == 1769851800500 && text(1769851800500) == "2026-01-31T09:30:00.500Z"
+  assert text(-1) == "1969-12-31T23:59:59.999Z"
+  assert (parse("2026-01-31t00:30:00.12399+02:00") ?? 0) == (parse("2026-01-30 22:30:00.123z") ?? 1)
+  assert (parse("2026-01-01T00:00:00-23:59") ?? 0) == (day(2026, 1, 1) ?? 0) + DAY - MINUTE
+}
+
+test "parts" {
+  let d = date(1769851800500)
+  assert d == Date(year: 2026, month: 1, day: 31, hour: 9, minute: 30, second: 0, ms: 500, weekday: 6)
+  assert date(0).weekday == 4 && date(-1).weekday == 3
+  // Every `int` is a moment.
+  assert text(0x7fffffffffffffff) == "+292278994-08-17T07:12:55.807Z"
+  assert text(-0x7fffffffffffffff - 1) == "-292275055-05-16T16:47:04.192Z"
+}
+
+test "what is no time" {
+  for s in ["", "2026", "2026-1-1", "2026-02-29", "1900-02-29", "2026-00-01", "2026-13-01", "2026-01-00", "2026-01-32", "2026-01-31T", "2026-01-31T09:30Z",
+    "2026-01-31T09:30:00", "2026-01-31T24:00:00Z", "2026-01-31T09:60:00Z", "2026-01-31T09:30:60Z", "2026-01-31T09:30:00.Z", "2026-01-31T09:30:00Zz",
+    "2026-01-31T09:30:00+0200", "2026-01-31T09:30:00+24:00", "2026-01-31T09:30:00+02:60", "2026-01-31X09:30:00Z", "+026-01-31", "2026-01-31 ", "２026-01-31"] {
+    match parse(s) {
+      ok(_) => panic(s)
+      err(_, kind) => assert kind == ErrorKind.Invalid
+    }
+  }
+  match day(2026, 2, 30) { ok(_) => panic("30") err(e) => assert e == "there is no day 2026-02-30" }
+}
