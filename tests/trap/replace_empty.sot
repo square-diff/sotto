@@ -1,0 +1,5 @@
+// trap: empty
+fn main() {
+  var from = ""
+  let _ = "abc".replace(from, "x")
+}

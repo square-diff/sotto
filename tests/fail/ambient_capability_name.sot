@@ -1,0 +1,7 @@
+// error: io
+fn helper() {
+  io.print("hi")
+}
+fn main(io: Console) {
+  helper()
+}

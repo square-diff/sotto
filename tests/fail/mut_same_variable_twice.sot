@@ -1,0 +1,6 @@
+// error: mut
+fn swap(a: mut int, b: mut int) { }
+fn main() {
+  var x = 1
+  swap(mut x, mut x)
+}

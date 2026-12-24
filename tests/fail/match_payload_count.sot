@@ -1,0 +1,7 @@
+// error: bind
+enum S { Rect(int, int) }
+fn main() {
+  match S.Rect(1, 2) {
+    Rect(w) => { }
+  }
+}

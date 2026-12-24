@@ -1,0 +1,7 @@
+// error: y
+fn main() {
+  if true {
+    let y = 1
+  }
+  let _ = y
+}

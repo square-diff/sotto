@@ -1,0 +1,38 @@
+enum List {
+  Nil
+  Cons(int, List)
+}
+
+fn sum(l: List) -> int {
+  match l {
+    Nil => return 0
+    Cons(h, t) => return h + sum(t)
+  }
+}
+
+fn show(l: List) -> str {
+  var cur = l
+  var out = ""
+  while true {
+    match cur {
+      Nil => return out
+      Cons(h, t) => {
+        out = out + str(h) + ";"
+        cur = t
+      }
+    }
+  }
+  return out
+}
+
+fn main(io: Console) {
+  var l = List.Nil
+  for i in 1..5 {
+    l = List.Cons(i, l)
+  }
+  let old = l
+  l = List.Cons(100, l)
+  io.print(show(old))
+  io.print(show(l))
+  io.print("{sum(old)} {sum(l)}")
+}

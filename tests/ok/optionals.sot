@@ -1,0 +1,32 @@
+fn first_even(xs: [int]) -> int? {
+  for x in xs {
+    if x % 2 == 0 {
+      return some(x)
+    }
+  }
+  return none
+}
+
+fn doubled(xs: [int]) -> int? {
+  let x = first_even(xs)?
+  return some(x * 2)
+}
+
+struct Node { label: str?, weight: int }
+
+fn main(io: Console) {
+  io.print(str(doubled([1, 4, 5]) ?? -1))
+  io.print(str(doubled([1, 3]) ?? -1))
+  var o: str? = none
+  io.print(o ?? "empty")
+  o = some("full")
+  io.print(o ?? "empty")
+  let n = Node(label: none, weight: 2)
+  io.print(n.label ?? "unlabelled")
+  let xs: [int?] = [some(1), none, some(3)]
+  var total = 0
+  for x in xs {
+    total += x ?? 100
+  }
+  io.print(str(total))
+}

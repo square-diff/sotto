@@ -1,0 +1,5 @@
+// error: console
+fn main() {
+  let c = Console()
+  c.print("hi")
+}

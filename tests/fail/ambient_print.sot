@@ -1,0 +1,4 @@
+// error: print
+fn main() {
+  print("hi")
+}

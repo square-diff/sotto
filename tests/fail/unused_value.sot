@@ -1,0 +1,5 @@
+// error: int
+fn f() -> int { return 1 }
+fn main() {
+  f()
+}

@@ -1,0 +1,4 @@
+// error: void
+fn main(fs: Files) {
+  fs.write("a", "b")
+}

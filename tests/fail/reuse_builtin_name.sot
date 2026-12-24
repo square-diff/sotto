@@ -1,0 +1,3 @@
+// error: str
+fn str(x: int) -> int { return x }
+fn main() { }

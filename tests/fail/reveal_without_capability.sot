@@ -1,0 +1,5 @@
+// error: reveal
+fn main(io: Console) {
+  let s: secret str = "x"
+  io.print(reveal(s))
+}

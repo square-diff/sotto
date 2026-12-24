@@ -1,0 +1,6 @@
+// error: mut
+fn add(a: mut [int], n: int) { a.push(n) }
+fn main() {
+  var x = [1]
+  add(mut x, x.len())
+}

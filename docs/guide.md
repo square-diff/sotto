@@ -1,0 +1,107 @@
+# Sotto on one page
+
+Compiled, statically typed, memory safe. Looks like Rust or Swift, minus references, lifetimes,
+generics, closures and methods on your own types. If you know those languages, read "Rules that
+differ" first.
+
+```
+use "std/sha256" as sha              // or "lib/file.sot" relative to this file
+const LIMIT = 10                     // literals only
+
+struct Item { name: str, price: float, tags: [str] }
+enum Shape { Circle(float), Rect(float, float), Empty }
+
+fn area(s: Shape) -> float {
+  match s {                          // must cover every case; arms: block or one statement
+    Circle(r) => return 3.14159 * r * r
+    Rect(w, h) => return w * h
+    Empty => return 0.0
+  }
+}
+
+fn parse_price(s: str) -> float! {   // T! is a result, T? is an optional
+  let p = parse_float(s.trim()) ?? return err("bad price: {s}")
+  if p < 0.0 { return err("negative price") }
+  return ok(p)
+}
+
+fn add_tag(it: mut Item, tag: str) { // mut: changes the caller's variable
+  it.tags.push(tag)
+}
+
+fn main(io: Console, fs: Files, env: Env) -> void! {
+  var it = Item(name: "tea", price: parse_price("4.5")?, tags: [])
+  add_tag(mut it, "hot")
+  var counts: [str: int] = [:]
+  for word in fs.read("notes.txt")?.lower().trim().split(" ") {
+    counts[word] = (counts[word] ?? 0) + 1
+  }
+  for k, v in counts { io.print("{k}: {v}") }
+  for i in 0..it.tags.len() { io.print("{i} {it.tags[i]}") }
+  io.print(str(area(Shape.Circle(2.0))))
+  return ok()
+}
+
+test "area of nothing" { assert area(Shape.Empty) == 0.0 }
+```
+
+## Rules that differ
+
+- **No global I/O.** `main` receives capabilities as parameters (any of `Console Files Env Clock
+  Random Declassify`, each once). Pass them on to functions that need them. Ask only for those you use.
+- `let` is fixed, `var` can change. There is no `let mut`. Parameters are fixed: copy to a `var`,
+  or take `x: mut T` and call with `f(mut x)`.
+- Everything is a value. `var b = a` is a copy, made lazily, so it is cheap.
+- `io.print` takes one `str`: use `"{x}"` or `str(x)`. Any expression fits in the braces. `{{` is a literal brace.
+- Struct literal: `Item(name: "x", ...)`, all fields named. Enum value: `Shape.Rect(1.0, 2.0)`. Pattern: `Rect(w, h)`.
+- `m[k]` on a map is `V?`. Unwrap with `??`. There is no `m[k] += 1`. To change a stored value:
+  `var v = m[k] ?? []`, change `v`, then `m[k] = v`.
+- `xs.push(v)`, `xs.pop()`, `xs.sort()`, `m.remove(k)` and `f(mut x)` must be the whole statement or
+  the whole right side of `let`, `=`, `return` or `match` (a trailing `?` or `??` is fine), never inside a larger expression.
+- Results and other values cannot be ignored: `f()?`, `match`, `f() ?? ...`, or `let _ = f()`.
+- `a ?? b`: `b` may be `return ...`, `break`, `continue` or `panic("...")`. On a `T!` it drops the error; use `match` to see it.
+- `?` returns early: results in functions returning `U!`, optionals in functions returning `U?`.
+- No int/float mixing: `float(n)`, `int(x)`. Overflow, bad index, division by zero stop the program.
+  Use `+% -% *%` to wrap.
+- `if` and `match` are statements, not expressions: declare a `var` first and assign to it.
+- `match` works on enums, `some(x)`/`none`, `ok(x)`/`err(msg)`. For ints and strings use `if`. For `void!` write `ok => ...`.
+- Operators go at the end of a line, not the start of the next. `} else {` on one line.
+- `s[i]` is a byte (`int`); compare with `'a'`. `byte(n)` makes a one-byte string.
+- `none`, `[]`, `[:]` and `err(...)` need a known type: `var xs: [int] = []`.
+- Comments are `//`. No semicolons needed. No recursion inside a struct except through an array, map or enum.
+
+## Built in
+
+Functions: `str int float parse_int parse_float byte abs min max sqrt floor ceil sin cos ln exp pow select panic some none ok err`
+
+| On | Methods |
+|---|---|
+| `str` | `len find contains starts_with ends_with split replace trim lower upper`, `s[a..b]`, `+` |
+| `[T]` | `len push pop sort` (`sort` for `int float str`), `join(sep)` on `[str]`, `xs[a..b]`, `[0; n]` |
+| `[K: V]` | `len has keys remove`, insertion order; `K` is `int` or `str` |
+| `Console` | `print(s) write(s) error(s) read_line() -> str? read_secret() -> secret str?` |
+| `Files` | `read(p) -> str!`, `read_secret(p) -> secret str!`, `write(p, s)`, `append(p, s)`, `remove(p)`, `make_dir(p)` (all `void!`), `exists(p) -> bool`, `list(p) -> [str]!`, `only(dir) -> Files!`, `readonly() -> Files` |
+| `Env` | `args() -> [str]` (no program name), `get(name) -> str?`, `secret(name) -> secret str?` |
+| `Clock` | `now() -> int` Unix ms, `ticks() -> int` ns |
+| `Random` | `int(lo, hi) -> int` both included, `bytes(n) -> secret str` |
+| `Declassify` | `reveal(x)`: `secret T` to `T` |
+
+`std/sha256`: `sha256(secret str) -> secret str` (32 raw bytes), `hmac(key, data) -> secret str`, `hex(secret str) -> secret str`
+
+## Secrets
+
+`secret int`, `secret bool`, `secret str`. Public values become secret on their own; the way back is
+`d.reveal(x)` with a `Declassify`. Operators on a secret give a secret. A secret cannot be printed,
+used in `if`, `while`, `assert` or as an index, and has no `/` or `%`. Choose with
+`select(cond, a, b)`. The length of a secret string is public.
+
+```
+fn check(given: secret str, want: secret str, d: Declassify) -> bool {
+  return d.reveal(given == want)     // constant time
+}
+```
+
+## Commands
+
+`sotto check f.sot` (all errors at once), `sotto run f.sot args`, `sotto test f.sot`,
+`sotto build f.sot -o out`, `sotto audit f.sot`. Before the file: `--json`, `--allow Console,Files=dir`.

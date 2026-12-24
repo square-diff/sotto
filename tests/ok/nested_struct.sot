@@ -1,0 +1,18 @@
+struct Item { name: str, qty: int }
+struct Shelf { items: [Item], tag: str }
+struct Store { shelf: Shelf, count: int }
+
+fn main(io: Console) {
+  var s = Store(shelf: Shelf(items: [], tag: "a"), count: 0)
+  s.shelf.items.push(Item(name: "nut", qty: 1))
+  s.shelf.items.push(Item(name: "bolt", qty: 2))
+  let before = s
+  s.shelf.items[0].qty += 41
+  s.shelf.tag = "b"
+  s.count = s.shelf.items.len()
+  io.print("{s.count} {s.shelf.tag} {s.shelf.items[0].name} {s.shelf.items[0].qty}")
+  io.print("{before.count} {before.shelf.tag} {before.shelf.items[0].qty}")
+  var stores = [s, s]
+  stores[1].shelf.items[1].name = "screw"
+  io.print(stores[0].shelf.items[1].name + " " + stores[1].shelf.items[1].name)
+}

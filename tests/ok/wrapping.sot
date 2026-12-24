@@ -1,0 +1,9 @@
+fn main(io: Console) {
+  let big = 9223372036854775807
+  let small = -big - 1
+  io.print(str(big +% 1))
+  io.print(str(small -% 1))
+  io.print(str(big *% 2))
+  io.print(str(0 -% 5))
+  io.print(str((0xffffffff +% 1) & 0xffffffff))
+}

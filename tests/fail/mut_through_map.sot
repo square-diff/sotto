@@ -1,0 +1,6 @@
+// error: map
+fn add(a: mut [int]) { a.push(1) }
+fn main() {
+  var m = ["a": [1]]
+  add(mut m["a"])
+}

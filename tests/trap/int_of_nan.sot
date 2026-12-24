@@ -1,0 +1,4 @@
+// trap: does not fit
+fn main() {
+  let _ = int(sqrt(-1.0))
+}

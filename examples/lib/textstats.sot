@@ -1,0 +1,15 @@
+// A "third party" helper. None of its functions takes a capability, so it cannot
+// print, open files, read the environment or the clock. The signatures prove it.
+struct Stats { lines: int, bytes: int, longest: int }
+
+fn measure(text: str) -> Stats {
+  var lines = text.split("\n")
+  if lines[lines.len() - 1] == "" {
+    let _ = lines.pop()
+  }
+  var longest = 0
+  for line in lines {
+    longest = max(longest, line.len())
+  }
+  return Stats(lines: lines.len(), bytes: text.len(), longest: longest)
+}

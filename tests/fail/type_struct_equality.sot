@@ -1,0 +1,5 @@
+// error: ==
+struct P { x: int }
+fn main() {
+  let _ = P(x: 1) == P(x: 1)
+}

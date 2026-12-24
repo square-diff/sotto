@@ -1,0 +1,4 @@
+// error: missing_thing
+fn main() {
+  let _ = missing_thing + 1
+}

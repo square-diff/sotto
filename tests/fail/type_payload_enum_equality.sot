@@ -1,0 +1,5 @@
+// error: ==
+enum E { A(int), B }
+fn main() {
+  let _ = E.B == E.B
+}

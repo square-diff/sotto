@@ -1,0 +1,2 @@
+// error: console
+fn main(a: Console, b: Console) { }

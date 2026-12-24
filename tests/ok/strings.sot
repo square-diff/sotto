@@ -1,0 +1,22 @@
+fn main(io: Console) {
+  let s = "hello"
+  io.print("{s.len()} {s[0]} {s[4]}")
+  io.print(s[1..3])
+  io.print(s[..2])
+  io.print(s[3..])
+  io.print(s[..])
+  io.print(s + ", " + "world")
+  io.print(str("abc" < "abd"))
+  io.print(str("ab" < "abc"))
+  io.print(str("Z" < "a"))
+  io.print(str("b" <= "a"))
+  io.print(str(s == "hel" + "lo"))
+  io.print(str(s != "hello"))
+  io.print(byte(65) + byte(66))
+  let accented = "é"
+  io.print(str(accented.len()))
+  io.print("[" + s[2..2] + "]")
+  io.write("no ")
+  io.write("newline")
+  io.print("!")
+}

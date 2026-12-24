@@ -1,0 +1,7 @@
+// error: cannot
+fn main() {
+  match some(1) {
+    some(x) => x = 2
+    none => { }
+  }
+}

@@ -1,0 +1,42 @@
+// Usage: sotto run wordcount.sot FILE
+// Prints each word and how often it appears, in alphabetical order.
+fn count(text: str) -> [str: int] {
+  var counts: [str: int] = [:]
+  let spaced = text.lower().replace("\n", " ").replace("\t", " ").replace("\r", " ")
+  for word in spaced.split(" ") {
+    if word != "" {
+      counts[word] = (counts[word] ?? 0) + 1
+    }
+  }
+  return counts
+}
+
+fn main(io: Console, fs: Files, env: Env) -> int {
+  let args = env.args()
+  if args.len() != 1 {
+    io.error("usage: wordcount FILE")
+    return 2
+  }
+  match fs.readonly().read(args[0]) {
+    ok(text) => {
+      let counts = count(text)
+      var words = counts.keys()
+      words.sort()
+      for word in words {
+        io.print("{word} {counts[word] ?? 0}")
+      }
+    }
+    err(msg) => {
+      io.error(msg)
+      return 1
+    }
+  }
+  return 0
+}
+
+test "counts ignore case and spacing" {
+  let c = count("a  B\na\tb")
+  assert c.len() == 2
+  assert (c["a"] ?? 0) == 2
+  assert (c["b"] ?? 0) == 2
+}

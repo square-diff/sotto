@@ -1,0 +1,56 @@
+fn find(words: [str], ch: str) -> str? {
+  for w in words {
+    let shout = w.upper() + "!"
+    let pair = [shout, w + "?"]
+    for p in pair {
+      let tmp = p + p
+      if w.contains(ch) {
+        return some(tmp)
+      }
+    }
+  }
+  return none
+}
+
+fn must(s: str) -> str! {
+  if s == "" {
+    return err("empty")
+  }
+  return ok(s + ".")
+}
+
+fn joined(words: [str]) -> str! {
+  var out = ""
+  for w in words {
+    let parts = [w, w.upper()]
+    let m = ["k": parts.join("-")]
+    let v = must(w)?
+    out = out + v + (m["k"] ?? "")
+  }
+  return ok(out)
+}
+
+fn scan(words: [str]) -> int {
+  var n = 0
+  for w in words {
+    let copy = [w + w]
+    if w == "skip" {
+      continue
+    }
+    if w == "stop" {
+      break
+    }
+    n += copy[0].len()
+  }
+  return n
+}
+
+fn main(io: Console) {
+  for i in 0..3 {
+    io.print(find(["one", "two", "three"], "w") ?? "-")
+    io.print(find(["one", "two"], "z") ?? "-")
+  }
+  io.print(joined(["a", "b"]) ?? "bad")
+  io.print(joined(["a", "", "b"]) ?? "bad")
+  io.print(str(scan(["ab", "skip", "c", "stop", "zzz"])))
+}

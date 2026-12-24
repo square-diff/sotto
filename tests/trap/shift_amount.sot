@@ -1,0 +1,5 @@
+// trap: shift
+fn main() {
+  var n = 64
+  let _ = 1 << n
+}

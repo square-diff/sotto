@@ -1,0 +1,9 @@
+// trap: stack
+fn down(n: int) -> int {
+  let here = [n]
+  let below = down(n + 1)
+  return below + here[0]
+}
+fn main() {
+  let _ = down(0)
+}

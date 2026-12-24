@@ -1,0 +1,47 @@
+enum Msg { Ping, Move(int, int), Say(str) }
+
+fn handle(io: Console, m: Msg) {
+  match m {
+    Move(x, _) => io.print("move {x}")
+    _ => {
+      io.print("other")
+    }
+  }
+}
+
+fn half(n: int) -> int! {
+  if n % 2 != 0 {
+    return err("odd {n}")
+  }
+  return ok(n / 2)
+}
+
+fn check(n: int) -> void! {
+  let _ = half(n)?
+  return ok()
+}
+
+fn main(io: Console) {
+  handle(io, Msg.Move(3, 4))
+  handle(io, Msg.Ping)
+  handle(io, Msg.Say("hi"))
+  for o in [some(1), none] {
+    match o { some(x) => io.print("got {x}")
+      none => io.print("nothing") }
+  }
+  for n in [8, 7] {
+    match half(n) {
+      ok(x) => io.print("half {x}")
+      err(msg) => io.print("error: " + msg)
+    }
+    match check(n) {
+      ok => io.print("fine")
+      err(msg) => io.print(msg)
+    }
+  }
+  match Msg.Say("yo") {
+    Say(s) => io.print(s)
+    Ping => { }
+    Move(_, _) => { }
+  }
+}

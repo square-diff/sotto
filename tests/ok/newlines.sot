@@ -1,0 +1,40 @@
+struct P { x: int, y: int }
+
+fn three(a: int,
+         b: int,
+         c: int) -> int {
+  return a +
+    b +
+    c
+}
+
+fn main(io: Console) {
+  let total = three(
+    1,
+    2,
+    3
+  )
+  let xs = [
+    10,
+    20
+  ]
+  let p = P(
+    x: xs[0],
+    y: xs[1]
+  )
+  let v = (p.x
+    + p.y)
+  let a = 1; let b = 2
+  if a > b {
+    io.print("no")
+  } else if a == b {
+    io.print("no")
+  } else {
+    io.print("else")
+  }
+  io.print("{total} {v} {a + b}") // trailing comment
+  // comment line
+  let long = a == 1 &&
+    b == 2
+  io.print(str(long))
+}

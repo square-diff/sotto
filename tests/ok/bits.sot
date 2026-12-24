@@ -1,0 +1,8 @@
+fn main(io: Console) {
+  io.print("{12 & 10} {12 | 10} {12 ^ 10}")
+  io.print("{~0} {~5}")
+  io.print("{0xff00 >> 8} {1 << 4} {-16 >> 2}")
+  io.print(str(1 << 63))
+  io.print(str((1 << 63) >> 63))
+  io.print(str(3 << 62))
+}

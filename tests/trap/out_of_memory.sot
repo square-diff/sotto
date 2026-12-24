@@ -1,0 +1,6 @@
+// trap: memory
+fn main() {
+  var n = 1_000_000_000_000_000
+  let xs = [0; n]
+  assert xs.len() == n
+}

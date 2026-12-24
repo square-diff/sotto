@@ -1,0 +1,5 @@
+// error: missing
+struct P { x: int, y: int }
+fn main() {
+  let _ = P(x: 1)
+}

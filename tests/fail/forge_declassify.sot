@@ -1,0 +1,4 @@
+// error: declassify
+fn main() {
+  let d = Declassify()
+}

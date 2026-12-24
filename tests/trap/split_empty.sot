@@ -1,0 +1,5 @@
+// trap: empty
+fn main() {
+  var sep = ""
+  let _ = "abc".split(sep)
+}

@@ -1,0 +1,17 @@
+use "lib/geo.sot" as geo
+
+fn length(k: geo.Kind) -> int {
+  match k {
+    Dot => return 0
+    Line(a, b) => return geo.manhattan(a, b)
+  }
+}
+
+fn main(io: Console) {
+  var p = geo.Point(x: 3, y: -4)
+  io.print(str(geo.manhattan(p, geo.origin())))
+  geo.shift(mut p, 10)
+  io.print("{p.x} {p.y} {geo.SIDES}")
+  io.print(str(length(geo.Kind.Dot)))
+  io.print(str(length(geo.Kind.Line(geo.origin(), p))))
+}

@@ -1,0 +1,930 @@
+//! Lexer, syntax tree and parser.
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Pos {
+    pub file: usize,
+    pub line: u32,
+    pub col: u32,
+}
+
+#[derive(Debug)]
+pub struct Error {
+    pub pos: Pos,
+    pub msg: String,
+}
+pub type R<T> = Result<T, Error>;
+
+pub fn fail<T>(pos: Pos, msg: impl Into<String>) -> R<T> {
+    Err(Error { pos, msg: msg.into() })
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum T {
+    Int(u64),
+    Float(f64),
+    Str(Vec<Part>),
+    Id(String),
+    /// Punctuation and keywords.
+    P(&'static str),
+    Newline,
+    Eof,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Part {
+    Text(Vec<u8>),
+    Code(Vec<(T, Pos)>),
+}
+
+const KEYWORDS: &[&str] = &[
+    "fn", "struct", "enum", "const", "use", "as", "test", "let", "var", "mut", "if", "else", "while", "for", "in",
+    "match", "return", "break", "continue", "assert", "true", "false", "secret",
+];
+// Longest first, so that a prefix never wins.
+const PUNCT: &[&str] = &[
+    "->", "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "<<", ">>", "+=", "-=", "*=", "/=", "%=", "+%", "-%", "*%",
+    "..", "+", "-", "*", "/", "%", "=", "<", ">", "!", "~", "&", "|", "^", "?", ".", ",", ":", ";", "(", ")", "[", "]",
+    "{", "}",
+];
+const MAX_DEPTH: usize = 200;
+const MAX_CHAIN: usize = 2000;
+
+struct Lexer<'a> {
+    s: &'a [u8],
+    i: usize,
+    pos: Pos,
+    depth: usize,
+}
+
+impl<'a> Lexer<'a> {
+    fn peek(&self, n: usize) -> u8 {
+        self.s.get(self.i + n).copied().unwrap_or(0)
+    }
+
+    fn bump(&mut self) -> u8 {
+        let c = self.peek(0);
+        self.i += 1;
+        if c == b'\n' {
+            self.pos.line += 1;
+            self.pos.col = 1;
+        } else if c & 0xC0 != 0x80 {
+            self.pos.col += 1;
+        }
+        c
+    }
+
+    /// Lexes to the end of the file, or to the `}` that closes an interpolation.
+    fn run(&mut self, in_string: bool) -> R<Vec<(T, Pos)>> {
+        let mut out: Vec<(T, Pos)> = vec![];
+        let mut open: Vec<(&'static str, Pos)> = vec![];
+        loop {
+            let pos = self.pos;
+            if self.i >= self.s.len() {
+                if in_string {
+                    return fail(pos, "unterminated interpolation in string");
+                }
+                if let Some((b, p)) = open.pop() {
+                    return fail(p, format!("this `{}` is never closed", b));
+                }
+                out.push((T::Newline, pos));
+                out.push((T::Eof, pos));
+                return Ok(out);
+            }
+            let c = self.peek(0);
+            if c == b'\n' {
+                if in_string {
+                    return fail(pos, "a string cannot contain a newline; use \\n");
+                }
+                self.bump();
+                let ignored = matches!(open.last(), Some(("(", _)) | Some(("[", _)));
+                let ends = match out.last() {
+                    Some((T::P(p), _)) => {
+                        matches!(*p, ")" | "]" | "}" | "?" | "!" | "return" | "break" | "continue" | "true" | "false")
+                    }
+                    Some((T::Newline, _)) | None => false,
+                    _ => true,
+                };
+                if ends && !ignored {
+                    out.push((T::Newline, pos));
+                }
+                continue;
+            }
+            if matches!(c, b' ' | b'\t' | b'\r') {
+                self.bump();
+                continue;
+            }
+            if c == b'/' && self.peek(1) == b'/' {
+                while self.i < self.s.len() && self.peek(0) != b'\n' {
+                    self.bump();
+                }
+                continue;
+            }
+            if c == b'}' && in_string && open.is_empty() {
+                self.bump();
+                out.push((T::Newline, pos));
+                out.push((T::Eof, pos));
+                return Ok(out);
+            }
+            if c.is_ascii_digit() {
+                let t = self.number(pos)?;
+                out.push((t, pos));
+                continue;
+            }
+            if c.is_ascii_alphabetic() || c == b'_' {
+                let start = self.i;
+                while self.peek(0).is_ascii_alphanumeric() || self.peek(0) == b'_' {
+                    self.bump();
+                }
+                let w = std::str::from_utf8(&self.s[start..self.i]).unwrap();
+                out.push((KEYWORDS.iter().find(|k| **k == w).map_or_else(|| T::Id(w.to_string()), |k| T::P(k)), pos));
+                continue;
+            }
+            if c == b'"' {
+                let t = self.string(pos)?;
+                out.push((t, pos));
+                continue;
+            }
+            if c == b'\'' {
+                self.bump();
+                let b = match self.peek(0) {
+                    b'\\' => self.escape()?,
+                    b'\'' | b'\n' | 0 => return fail(pos, "a byte literal holds one character, like 'a'"),
+                    b if b < 128 => self.bump(),
+                    _ => return fail(pos, "a byte literal must be ASCII"),
+                };
+                if self.bump() != b'\'' {
+                    return fail(pos, "a byte literal holds one character, like 'a'");
+                }
+                out.push((T::Int(b as u64), pos));
+                continue;
+            }
+            let p = match PUNCT.iter().find(|p| self.s[self.i..].starts_with(p.as_bytes())) {
+                Some(p) => *p,
+                None => return fail(pos, format!("unexpected character `{}`", (c as char).escape_default())),
+            };
+            for _ in 0..p.len() {
+                self.bump();
+            }
+            match p {
+                "(" | "[" | "{" => {
+                    if open.len() >= MAX_DEPTH {
+                        return fail(pos, "nested too deeply");
+                    }
+                    open.push((p, pos))
+                }
+                ")" | "]" | "}" => {
+                    let want = if p == ")" { "(" } else if p == "]" { "[" } else { "{" };
+                    match open.pop() {
+                        Some((o, _)) if o == want => {}
+                        _ => return fail(pos, format!("unexpected `{}`", p)),
+                    }
+                }
+                _ => {}
+            }
+            out.push((T::P(p), pos));
+        }
+    }
+
+    fn number(&mut self, pos: Pos) -> R<T> {
+        let start = self.i;
+        let digits = |l: &mut Self| {
+            while l.peek(0).is_ascii_alphanumeric() || l.peek(0) == b'_' {
+                // The sign of an exponent belongs to the number.
+                if matches!(l.bump(), b'e' | b'E') && matches!(l.peek(0), b'+' | b'-') && !l.s[start..].starts_with(b"0x") {
+                    l.bump();
+                }
+            }
+        };
+        digits(self);
+        let mut float = false;
+        if self.peek(0) == b'.' && self.peek(1).is_ascii_digit() {
+            float = true;
+            self.bump();
+            digits(self);
+        }
+        let text: String = String::from_utf8_lossy(&self.s[start..self.i]).replace('_', "");
+        if float {
+            return match text.parse::<f64>() {
+                Ok(f) if f.is_finite() => Ok(T::Float(f)),
+                _ => fail(pos, format!("bad float `{}`", text)),
+            };
+        }
+        let n = match text.strip_prefix("0x") {
+            Some(h) if !h.starts_with('+') => u64::from_str_radix(h, 16),
+            _ => text.parse::<u64>(),
+        };
+        match n {
+            Ok(n) if n <= 1 << 63 => Ok(T::Int(n)),
+            Ok(_) => fail(pos, "integer does not fit in 64 bits"),
+            Err(_) if text.bytes().all(|b| b.is_ascii_digit()) => fail(pos, "integer does not fit in 64 bits"),
+            Err(_) => fail(pos, format!("bad number `{}`", text)),
+        }
+    }
+
+    fn escape(&mut self) -> R<u8> {
+        let pos = self.pos;
+        self.bump();
+        Ok(match self.bump() {
+            b'n' => b'\n',
+            b't' => b'\t',
+            b'r' => b'\r',
+            b'0' => 0,
+            b'\\' => b'\\',
+            b'"' => b'"',
+            b'\'' => b'\'',
+            b'x' => {
+                let (a, b) = (self.bump() as char, self.bump() as char);
+                match (a.to_digit(16), b.to_digit(16)) {
+                    (Some(a), Some(b)) => (a * 16 + b) as u8,
+                    _ => return fail(pos, "\\x needs two hex digits"),
+                }
+            }
+            _ => return fail(pos, "unknown escape; use \\n \\t \\r \\0 \\\\ \\\" \\' or \\xHH"),
+        })
+    }
+
+    fn string(&mut self, pos: Pos) -> R<T> {
+        self.bump();
+        let mut parts = vec![];
+        let mut text = vec![];
+        loop {
+            if self.i >= self.s.len() || self.peek(0) == b'\n' {
+                return fail(pos, "this string is never closed");
+            }
+            match self.peek(0) {
+                b'"' => {
+                    self.bump();
+                    parts.push(Part::Text(text));
+                    return Ok(T::Str(parts));
+                }
+                b'\\' => text.push(self.escape()?),
+                b'{' if self.peek(1) == b'{' => {
+                    self.bump();
+                    text.push(self.bump());
+                }
+                b'}' if self.peek(1) == b'}' => {
+                    self.bump();
+                    text.push(self.bump());
+                }
+                b'}' => return fail(self.pos, "write `}}` for a literal brace"),
+                b'{' => {
+                    self.depth += 1;
+                    if self.depth > 20 {
+                        return fail(self.pos, "nested too deeply");
+                    }
+                    self.bump();
+                    parts.push(Part::Text(std::mem::take(&mut text)));
+                    parts.push(Part::Code(self.run(true)?));
+                    self.depth -= 1;
+                }
+                _ => {
+                    text.push(self.peek(0));
+                    self.bump();
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- tree
+
+#[derive(Clone, Debug)]
+pub enum TyEx {
+    /// Module alias, if any, then the name.
+    Name(Option<String>, String, Pos),
+    Secret(Box<TyEx>, Pos),
+    Arr(Box<TyEx>),
+    Map(Box<TyEx>, Box<TyEx>, Pos),
+    Opt(Box<TyEx>, Pos),
+    Res(Box<TyEx>),
+}
+
+#[derive(Clone, Debug)]
+pub struct E {
+    pub pos: Pos,
+    pub k: Ex,
+}
+
+#[derive(Clone, Debug)]
+pub enum Ex {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Str(Vec<u8>),
+    Interp(Vec<E>),
+    Var(String),
+    Field(Box<E>, String),
+    Index(Box<E>, Box<E>),
+    Slice(Box<E>, Option<Box<E>>, Option<Box<E>>),
+    Call(Box<E>, Vec<Arg>),
+    Un(&'static str, Box<E>),
+    Bin(&'static str, Box<E>, Box<E>),
+    Arr(Vec<E>),
+    Repeat(Box<E>, Box<E>),
+    Map(Vec<(E, E)>),
+    Try(Box<E>),
+    Else(Box<E>, Box<E>),
+    /// `return`, `break`, `continue` or `panic` on the right of `??`.
+    Diverge(Box<St>),
+}
+
+#[derive(Clone, Debug)]
+pub struct Arg {
+    pub name: Option<String>,
+    pub is_mut: bool,
+    pub e: E,
+}
+
+#[derive(Clone, Debug)]
+pub struct St {
+    pub pos: Pos,
+    pub k: Sk,
+}
+pub type Block = Vec<St>;
+
+#[derive(Clone, Debug)]
+pub enum Sk {
+    Let { mutable: bool, name: String, ty: Option<TyEx>, e: E },
+    Assign { place: E, op: Option<&'static str>, e: E },
+    Expr(E),
+    If(E, Block, Option<Block>),
+    While(E, Block),
+    Range(String, E, E, Block),
+    For(String, Option<String>, E, Block),
+    Match(E, Vec<Arm>),
+    Return(Option<E>),
+    Break,
+    Continue,
+    Assert(E),
+}
+
+#[derive(Clone, Debug)]
+pub struct Arm {
+    pub pos: Pos,
+    pub name: String,
+    pub binds: Option<Vec<String>>,
+    pub body: Block,
+}
+
+#[derive(Clone, Debug)]
+pub struct Param {
+    pub pos: Pos,
+    pub name: String,
+    pub is_mut: bool,
+    pub ty: TyEx,
+}
+
+#[derive(Clone, Debug)]
+pub enum Item {
+    Use { path: String, alias: String },
+    Const { name: String, e: E },
+    Struct { name: String, fields: Vec<(String, TyEx)> },
+    Enum { name: String, variants: Vec<(String, Vec<TyEx>)> },
+    Fn { name: String, params: Vec<Param>, ret: Option<TyEx>, body: Block, is_test: bool },
+}
+
+// ---------------------------------------------------------------- parser
+
+struct Parser {
+    t: Vec<(T, Pos)>,
+    i: usize,
+    depth: usize,
+}
+
+pub fn parse(src: &[u8], file: usize) -> R<Vec<(Pos, Item)>> {
+    let mut lx = Lexer { s: src, i: 0, pos: Pos { file, line: 1, col: 1 }, depth: 0 };
+    let t = lx.run(false)?;
+    let mut p = Parser { t, i: 0, depth: 0 };
+    let mut items = vec![];
+    loop {
+        p.newlines();
+        if *p.peek() == T::Eof {
+            return Ok(items);
+        }
+        let pos = p.pos();
+        let item = p.item()?;
+        items.push((pos, item));
+        p.end_statement()?;
+    }
+}
+
+fn describe(t: &T) -> String {
+    match t {
+        T::Int(_) | T::Float(_) => "a number".into(),
+        T::Str(_) => "a string".into(),
+        T::Id(s) => format!("`{}`", s),
+        T::P(s) => format!("`{}`", s),
+        T::Newline => "end of line".into(),
+        T::Eof => "end of file".into(),
+    }
+}
+
+impl Parser {
+    fn peek(&self) -> &T {
+        &self.t[self.i].0
+    }
+    fn pos(&self) -> Pos {
+        self.t[self.i].1
+    }
+    fn next(&mut self) -> T {
+        let t = self.t[self.i].0.clone();
+        if self.i + 1 < self.t.len() {
+            self.i += 1;
+        }
+        t
+    }
+    fn is(&self, p: &str) -> bool {
+        matches!(self.peek(), T::P(q) if *q == p)
+    }
+    fn eat(&mut self, p: &str) -> bool {
+        let yes = self.is(p);
+        if yes {
+            self.next();
+        }
+        yes
+    }
+    fn want(&mut self, p: &str) -> R<()> {
+        if self.eat(p) {
+            return Ok(());
+        }
+        fail(self.pos(), format!("expected `{}`, found {}", p, describe(self.peek())))
+    }
+    fn name(&mut self) -> R<String> {
+        match self.peek().clone() {
+            T::Id(s) => {
+                self.next();
+                Ok(s)
+            }
+            t => fail(self.pos(), format!("expected a name, found {}", describe(&t))),
+        }
+    }
+    fn newlines(&mut self) {
+        while *self.peek() == T::Newline || self.is(";") {
+            self.next();
+        }
+    }
+    fn end_statement(&mut self) -> R<()> {
+        if *self.peek() == T::Newline || self.is(";") {
+            self.newlines();
+            return Ok(());
+        }
+        if self.is("}") || *self.peek() == T::Eof {
+            return Ok(());
+        }
+        fail(self.pos(), format!("expected end of line, found {}", describe(self.peek())))
+    }
+    fn deeper<X>(&mut self, f: impl FnOnce(&mut Self) -> R<X>) -> R<X> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return fail(self.pos(), "nested too deeply");
+        }
+        let r = f(self);
+        self.depth -= 1;
+        r
+    }
+
+    /// A comma-separated list up to `close`, which is consumed.
+    fn list<X>(&mut self, close: &str, mut f: impl FnMut(&mut Self) -> R<X>) -> R<Vec<X>> {
+        let mut out = vec![];
+        while !self.eat(close) {
+            out.push(f(self)?);
+            if !self.is(close) {
+                self.want(",")?;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Struct fields and enum variants: separated by commas or newlines.
+    fn members<X>(&mut self, mut f: impl FnMut(&mut Self) -> R<X>) -> R<Vec<X>> {
+        self.want("{")?;
+        let mut out = vec![];
+        self.newlines();
+        while !self.eat("}") {
+            out.push(f(self)?);
+            if !self.is("}") && *self.peek() != T::Newline {
+                self.want(",")?;
+            }
+            self.newlines();
+        }
+        Ok(out)
+    }
+
+    fn item(&mut self) -> R<Item> {
+        if self.eat("use") {
+            let path = self.plain_string()?;
+            self.want("as")?;
+            return Ok(Item::Use { path, alias: self.name()? });
+        }
+        if self.eat("const") {
+            let name = self.name()?;
+            self.want("=")?;
+            return Ok(Item::Const { name, e: self.expr()? });
+        }
+        if self.eat("struct") {
+            let name = self.name()?;
+            let fields = self.members(|p| {
+                let n = p.name()?;
+                p.want(":")?;
+                Ok((n, p.ty()?))
+            })?;
+            return Ok(Item::Struct { name, fields });
+        }
+        if self.eat("enum") {
+            let name = self.name()?;
+            let variants = self.members(|p| {
+                let n = p.name()?;
+                let payload = if p.eat("(") { p.list(")", |p| p.ty())? } else { vec![] };
+                Ok((n, payload))
+            })?;
+            return Ok(Item::Enum { name, variants });
+        }
+        if self.eat("fn") {
+            let name = self.name()?;
+            self.want("(")?;
+            let params = self.list(")", |p| p.param())?;
+            let ret = if self.eat("->") { Some(self.ty()?) } else { None };
+            return Ok(Item::Fn { name, params, ret, body: self.block()?, is_test: false });
+        }
+        if self.eat("test") {
+            let name = self.plain_string()?;
+            let params = if self.eat("(") { self.list(")", |p| p.param())? } else { vec![] };
+            return Ok(Item::Fn { name, params, ret: None, body: self.block()?, is_test: true });
+        }
+        fail(
+            self.pos(),
+            format!("expected `fn`, `struct`, `enum`, `const`, `use` or `test`, found {}", describe(self.peek())),
+        )
+    }
+
+    fn plain_string(&mut self) -> R<String> {
+        let pos = self.pos();
+        if let T::Str(parts) = self.next() {
+            if let [Part::Text(b)] = &parts[..] {
+                if let Ok(s) = String::from_utf8(b.clone()) {
+                    return Ok(s);
+                }
+            }
+        }
+        fail(pos, "expected a plain string")
+    }
+
+    fn param(&mut self) -> R<Param> {
+        let pos = self.pos();
+        let name = self.name()?;
+        self.want(":")?;
+        let is_mut = self.eat("mut");
+        Ok(Param { pos, name, is_mut, ty: self.ty()? })
+    }
+
+    fn ty(&mut self) -> R<TyEx> {
+        self.deeper(|p| {
+            let pos = p.pos();
+            let secret = p.eat("secret");
+            let mut t = if p.eat("[") {
+                let a = p.ty()?;
+                let t = if p.eat(":") { TyEx::Map(Box::new(a), Box::new(p.ty()?), pos) } else { TyEx::Arr(Box::new(a)) };
+                p.want("]")?;
+                t
+            } else {
+                let n = p.name()?;
+                if p.eat(".") {
+                    TyEx::Name(Some(n), p.name()?, pos)
+                } else {
+                    TyEx::Name(None, n, pos)
+                }
+            };
+            if secret {
+                t = TyEx::Secret(Box::new(t), pos);
+            }
+            loop {
+                if p.depth > MAX_DEPTH {
+                    return fail(pos, "nested too deeply");
+                }
+                if p.eat("?") {
+                    t = TyEx::Opt(Box::new(t), pos);
+                } else if p.eat("??") {
+                    t = TyEx::Opt(Box::new(TyEx::Opt(Box::new(t), pos)), pos);
+                } else if p.eat("!") {
+                    t = TyEx::Res(Box::new(t));
+                } else {
+                    return Ok(t);
+                }
+            }
+        })
+    }
+
+    fn block(&mut self) -> R<Block> {
+        self.want("{")?;
+        self.deeper(|p| {
+            let mut out = vec![];
+            p.newlines();
+            while !p.eat("}") {
+                out.push(p.statement()?);
+                p.end_statement()?;
+            }
+            Ok(out)
+        })
+    }
+
+    fn statement(&mut self) -> R<St> {
+        let pos = self.pos();
+        let k = if self.is("let") || self.is("var") {
+            let mutable = self.next() == T::P("var");
+            if self.is("mut") {
+                return fail(pos, "write `var x`, not `let mut x`");
+            }
+            let name = self.name()?;
+            let ty = if self.eat(":") { Some(self.ty()?) } else { None };
+            self.want("=")?;
+            Sk::Let { mutable, name, ty, e: self.expr()? }
+        } else if self.is("if") {
+            return self.if_statement();
+        } else if self.eat("while") {
+            let c = self.expr()?;
+            Sk::While(c, self.block()?)
+        } else if self.eat("for") {
+            let a = self.name()?;
+            let b = if self.eat(",") { Some(self.name()?) } else { None };
+            self.want("in")?;
+            let e = self.expr()?;
+            if b.is_none() && self.eat("..") {
+                let end = self.expr()?;
+                Sk::Range(a, e, end, self.block()?)
+            } else {
+                Sk::For(a, b, e, self.block()?)
+            }
+        } else if self.eat("match") {
+            let e = self.expr()?;
+            self.want("{")?;
+            self.newlines();
+            let mut arms = vec![];
+            while !self.eat("}") {
+                let pos = self.pos();
+                let name = self.name()?;
+                let binds = if self.eat("(") { Some(self.list(")", |p| p.name())?) } else { None };
+                self.want("=>")?;
+                let body = if self.is("{") {
+                    self.block()?
+                } else {
+                    let s = self.deeper(|p| p.statement())?;
+                    self.end_statement()?;
+                    vec![s]
+                };
+                self.newlines();
+                arms.push(Arm { pos, name, binds, body });
+            }
+            Sk::Match(e, arms)
+        } else if self.eat("assert") {
+            Sk::Assert(self.expr()?)
+        } else if let Some(k) = self.jump()? {
+            k
+        } else {
+            let e = self.expr()?;
+            let op = match self.peek() {
+                T::P("=") => Some(None),
+                T::P("+=") => Some(Some("+")),
+                T::P("-=") => Some(Some("-")),
+                T::P("*=") => Some(Some("*")),
+                T::P("/=") => Some(Some("/")),
+                T::P("%=") => Some(Some("%")),
+                _ => None,
+            };
+            match op {
+                Some(op) => {
+                    self.next();
+                    Sk::Assign { place: e, op, e: self.expr()? }
+                }
+                None => Sk::Expr(e),
+            }
+        };
+        Ok(St { pos, k })
+    }
+
+    /// `return`, `break` and `continue`: allowed as statements and after `??`.
+    fn jump(&mut self) -> R<Option<Sk>> {
+        if self.eat("return") {
+            let bare = self.is("}") || self.is(";") || matches!(self.peek(), T::Newline | T::Eof);
+            return Ok(Some(Sk::Return(if bare { None } else { Some(self.expr()?) })));
+        }
+        if self.eat("break") {
+            return Ok(Some(Sk::Break));
+        }
+        Ok(if self.eat("continue") { Some(Sk::Continue) } else { None })
+    }
+
+    fn if_statement(&mut self) -> R<St> {
+        self.deeper(|p| {
+            let pos = p.pos();
+            p.want("if")?;
+            let c = p.expr()?;
+            let then = p.block()?;
+            let other = if p.eat("else") {
+                Some(if p.is("if") { vec![p.if_statement()?] } else { p.block()? })
+            } else {
+                None
+            };
+            Ok(St { pos, k: Sk::If(c, then, other) })
+        })
+    }
+
+    fn expr(&mut self) -> R<E> {
+        self.deeper(|p| p.binary(1))
+    }
+
+    fn binary(&mut self, min: u8) -> R<E> {
+        let mut left = self.unary()?;
+        let mut chain = 0;
+        loop {
+            let pos = self.pos();
+            let op = match self.peek() {
+                T::P(p) => *p,
+                _ => return Ok(left),
+            };
+            let level = match op {
+                "??" => 1,
+                "||" => 2,
+                "&&" => 3,
+                "==" | "!=" | "<" | "<=" | ">" | ">=" => 4,
+                "|" | "^" => 5,
+                "&" => 6,
+                "<<" | ">>" => 7,
+                "+" | "-" | "+%" | "-%" => 8,
+                "*" | "/" | "%" | "*%" => 9,
+                _ => return Ok(left),
+            };
+            if level < min {
+                return Ok(left);
+            }
+            chain += 1;
+            if chain > MAX_CHAIN {
+                return fail(pos, "expression is too long; split it up");
+            }
+            self.next();
+            if level == 1 {
+                let rpos = self.pos();
+                let right = if let Some(k) = self.jump()? {
+                    E { pos: rpos, k: Ex::Diverge(Box::new(St { pos: rpos, k })) }
+                } else {
+                    self.deeper(|p| p.binary(1))?
+                };
+                left = E { pos, k: Ex::Else(Box::new(left), Box::new(right)) };
+                continue;
+            }
+            let right = self.deeper(|p| p.binary(level + 1))?;
+            left = E { pos, k: Ex::Bin(op, Box::new(left), Box::new(right)) };
+            if level == 4 && matches!(self.peek(), T::P("==" | "!=" | "<" | "<=" | ">" | ">=")) {
+                return fail(self.pos(), "comparisons cannot be chained; join them with `&&`");
+            }
+        }
+    }
+
+    fn unary(&mut self) -> R<E> {
+        let pos = self.pos();
+        for op in ["-", "!", "~"] {
+            if self.eat(op) {
+                match *self.peek() {
+                    T::Int(n) if op == "-" => {
+                        self.next();
+                        return Ok(E { pos, k: Ex::Int((n as i64).wrapping_neg()) });
+                    }
+                    T::Float(f) if op == "-" => {
+                        self.next();
+                        return Ok(E { pos, k: Ex::Float(-f) });
+                    }
+                    _ => {}
+                }
+                let e = self.deeper(|p| p.unary())?;
+                return Ok(E { pos, k: Ex::Un(op, Box::new(e)) });
+            }
+        }
+        self.postfix()
+    }
+
+    fn postfix(&mut self) -> R<E> {
+        let mut e = self.primary()?;
+        let mut chain = 0;
+        loop {
+            let pos = self.pos();
+            chain += 1;
+            if chain > MAX_CHAIN {
+                return fail(pos, "expression is too long; split it up");
+            }
+            if self.eat("(") {
+                let args = self.list(")", |p| {
+                    let is_mut = p.eat("mut");
+                    let mut e = p.expr()?;
+                    let mut name = None;
+                    if let (Ex::Var(n), true) = (&e.k, p.is(":")) {
+                        name = Some(n.clone());
+                        p.next();
+                        e = p.expr()?;
+                    }
+                    Ok(Arg { name, is_mut, e })
+                })?;
+                e = E { pos: e.pos, k: Ex::Call(Box::new(e), args) };
+            } else if self.eat(".") {
+                let n = match *self.peek() {
+                    // `env.secret(...)` is a method, though `secret` is a keyword elsewhere.
+                    T::P("secret") => {
+                        self.next();
+                        "secret".to_string()
+                    }
+                    _ => self.name()?,
+                };
+                e = E { pos, k: Ex::Field(Box::new(e), n) };
+            } else if self.eat("[") {
+                let from = if self.is("..") { None } else { Some(Box::new(self.expr()?)) };
+                if self.eat("..") {
+                    let to = if self.is("]") { None } else { Some(Box::new(self.expr()?)) };
+                    self.want("]")?;
+                    e = E { pos, k: Ex::Slice(Box::new(e), from, to) };
+                } else {
+                    self.want("]")?;
+                    e = E { pos, k: Ex::Index(Box::new(e), from.unwrap()) };
+                }
+            } else if self.eat("?") {
+                e = E { pos, k: Ex::Try(Box::new(e)) };
+            } else {
+                return Ok(e);
+            }
+        }
+    }
+
+    fn primary(&mut self) -> R<E> {
+        let pos = self.pos();
+        let k = match self.next() {
+            T::Int(n) if n >= 1 << 63 => return fail(pos, "integer does not fit in 64 bits"),
+            T::Int(n) => Ex::Int(n as i64),
+            T::Float(f) => Ex::Float(f),
+            T::P("true") => Ex::Bool(true),
+            T::P("false") => Ex::Bool(false),
+            T::Id(s) => Ex::Var(s),
+            T::P("(") => {
+                let e = self.expr()?;
+                self.want(")")?;
+                return Ok(e);
+            }
+            T::P("[") => {
+                if self.eat(":") {
+                    self.want("]")?;
+                    return Ok(E { pos, k: Ex::Map(vec![]) });
+                }
+                if self.eat("]") {
+                    return Ok(E { pos, k: Ex::Arr(vec![]) });
+                }
+                let first = self.expr()?;
+                if self.eat(";") {
+                    let n = self.expr()?;
+                    self.want("]")?;
+                    Ex::Repeat(Box::new(first), Box::new(n))
+                } else if self.eat(":") {
+                    let mut all = vec![(first, self.expr()?)];
+                    if !self.is("]") {
+                        self.want(",")?;
+                    }
+                    all.extend(self.list("]", |p| {
+                        let k = p.expr()?;
+                        p.want(":")?;
+                        Ok((k, p.expr()?))
+                    })?);
+                    Ex::Map(all)
+                } else {
+                    let mut all = vec![first];
+                    if !self.is("]") {
+                        self.want(",")?;
+                    }
+                    all.extend(self.list("]", |p| p.expr())?);
+                    Ex::Arr(all)
+                }
+            }
+            T::Str(mut parts) => {
+                if parts.len() == 1 {
+                    if let Some(Part::Text(b)) = parts.pop() {
+                        return Ok(E { pos, k: Ex::Str(b) });
+                    }
+                }
+                let mut out = vec![];
+                for part in parts {
+                    match part {
+                        Part::Text(b) if b.is_empty() => {}
+                        Part::Text(b) => out.push(E { pos, k: Ex::Str(b) }),
+                        Part::Code(t) => {
+                            let mut p = Parser { t, i: 0, depth: self.depth };
+                            let e = p.expr()?;
+                            p.newlines();
+                            if *p.peek() != T::Eof {
+                                return fail(p.pos(), format!("expected `}}`, found {}", describe(p.peek())));
+                            }
+                            out.push(e);
+                        }
+                    }
+                }
+                Ex::Interp(out)
+            }
+            T::P("else") => return fail(pos, "`else` must be on the same line as the `}` before it"),
+            t => return fail(pos, format!("expected an expression, found {}", describe(&t))),
+        };
+        Ok(E { pos, k })
+    }
+}

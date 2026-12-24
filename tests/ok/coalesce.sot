@@ -1,0 +1,42 @@
+fn loud(io: Console) -> int {
+  io.print("evaluated")
+  return 7
+}
+
+fn early(io: Console, o: int?) {
+  let x = o ?? return
+  io.print("early {x}")
+}
+
+fn early_value(o: int?) -> str {
+  let x = o ?? return "missing"
+  return "got {x}"
+}
+
+fn main(io: Console) {
+  let a: int? = some(3)
+  let b: int? = none
+  io.print(str(a ?? loud(io)))
+  io.print(str(b ?? loud(io)))
+  let r: int! = err("no")
+  io.print(str(r ?? 5))
+  early(io, none)
+  early(io, some(2))
+  io.print(early_value(none))
+  io.print(early_value(some(4)))
+  let xs: [int?] = [some(1), none, some(2), none, some(3)]
+  var total = 0
+  for o in xs {
+    let v = o ?? continue
+    total += v
+  }
+  io.print(str(total))
+  var seen = 0
+  for o in xs {
+    let v = o ?? break
+    seen += v
+  }
+  io.print(str(seen))
+  let p = a ?? panic("should not happen")
+  io.print(str(p))
+}

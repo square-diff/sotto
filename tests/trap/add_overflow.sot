@@ -1,0 +1,5 @@
+// trap: overflow
+fn main() {
+  var x = 9223372036854775807
+  x += 1
+}

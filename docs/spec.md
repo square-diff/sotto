@@ -1,0 +1,234 @@
+# Sotto language reference, version 0.1
+
+Sotto is a small, statically typed language that compiles to native code. It is meant for code
+that agents write and experienced developers review: the syntax is familiar, there is one way to
+do each thing, and a signature tells you what a function can touch. Source files are UTF-8 and end
+in `.sot`. For one page that covers the whole language, run `sotto guide`.
+
+Its goals, and the mechanism behind each:
+
+| Goal | Mechanism |
+|---|---|
+| Fast | Compiles ahead of time to C, then to machine code. Reference counting, no garbage collector pauses. |
+| Reliable | No null, no exceptions, no uninitialised data. Overflow and bad indexes stop the program with a location. Errors are values that must be handled. |
+| Secure | Memory safe, with no `unsafe` and no foreign calls. Code can only touch the outside world through capabilities handed down from `main`. |
+| Agent-ready | One-page guide built into the compiler, every error reported at once with a suggested fix, JSON output, and `--allow` to cap what generated code may touch. |
+| Private | `secret` types. A secret cannot be printed, stored in public data, branched on or used as an index until code holding `Declassify` reveals it. |
+
+## 1. Lexical rules
+
+- Comments run from `//` to the end of the line.
+- A newline ends a statement when the last token could end one (a name, literal, `)`, `]`, `}`, `?`, `!`, `return`, `break`, `continue`). Newlines inside `(...)` and `[...]` are ignored. `;` also ends a statement. So a binary operator goes at the end of a line, never at the start of the next.
+- `else` goes on the same line as the `}` before it.
+- Identifiers: `[A-Za-z_][A-Za-z0-9_]*`. `_` alone discards a value.
+- Integers: `42`, `1_000`, `0xff`. Floats need digits on both sides of the dot: `1.5`, `2.0e-3`. Byte literals: `'a'` is the int 97.
+- Strings: `"..."` with escapes `\n \t \r \0 \\ \" \' \xHH`. A string may not contain a raw newline. `{expr}` interpolates; `{{` and `}}` are literal braces.
+- Keywords: `fn struct enum const use as test let var mut if else while for in match return break continue assert true false secret`.
+
+## 2. Types
+
+| Type | Meaning |
+|---|---|
+| `int` | 64-bit signed integer |
+| `float` | 64-bit IEEE float |
+| `bool` | `true` or `false` |
+| `str` | immutable byte string, UTF-8 by convention |
+| `void` | no value; only as a return type or in `void!` |
+| `[T]` | growable array |
+| `[K: V]` | hash map, iterated in insertion order; `K` is `int` or `str` |
+| `T?` | optional: `some(x)` or `none` |
+| `T!` | result: `ok(x)` or `err(message)`; the message is a `str` |
+| `secret T` | secret value; `T` is `int`, `bool` or `str` |
+| `Name` | struct or enum; `alias.Name` from an imported module |
+| `Console Files Env Clock Random Declassify` | capabilities (section 8) |
+
+`secret` binds tighter than `?` and `!`: `secret str?` is an optional secret string.
+
+All types are values. Assigning, passing or returning behaves as a copy; changing one copy never changes another. Copies are shared until written to, so they are cheap. There are no references and no reference cycles.
+
+There are no implicit conversions except `T` to `secret T`, and that one never applies inside another type (`[int]` is not `[secret int]`) or to a `mut` argument.
+
+## 3. Declarations
+
+```
+use "lib/shapes.sot" as shapes     // path relative to this file
+use "std/sha256" as sha            // module shipped with the compiler
+
+const LIMIT = 100                  // literals only (int, float, bool, str; may be negated)
+
+struct Point { x: int, y: int }
+enum Shape { Circle(float), Rect(float, float), Empty }
+
+fn area(s: Shape) -> float { ... }   // no arrow means void
+fn bump(xs: mut [int]) { ... }       // may change the caller's variable
+
+test "area of empty" { assert area(Shape.Empty) == 0.0 }
+test "uses secrets" (d: Declassify) { ... }
+```
+
+A test may take only `Declassify`. `sotto test` runs the tests of the file it is given, not those of imported modules.
+
+Declarations may appear in any order. Fields and variants are separated by commas or newlines. Every top-level name in a module must be unique, and may not reuse a built-in type or function name. A struct may not contain itself directly or through `?`, `!` or another struct; go through an array, a map or an enum. Everything in a module can be used by its importers.
+
+## 4. Statements
+
+```
+let x = 1                 // cannot be reassigned or changed
+var y: [int] = []         // can
+y = [1, 2]
+y[0] = 5
+p.x += 1                  // += -= *= /= %=
+if a { } else if b { } else { }
+while cond { }
+for i in 0..10 { }        // 0 to 9
+for x in xs { }           // array
+for k, v in m { }         // map
+match e { ... }
+return x
+break
+continue
+assert cond               // always checked
+```
+
+- Conditions must be `bool`, with no parentheses needed.
+- A name may not be declared twice in one block. Inner blocks may shadow.
+- Loop variables and match bindings cannot be changed.
+- `for` walks the collection as it was when the loop started.
+- An expression can stand alone as a statement only if its type is `void`. Use `let _ = f()` to discard a value on purpose.
+- A function with a return type must return on every path. That includes `void!`, which ends with `return ok()`.
+- In an assignment the right side is evaluated first, then the indexes in the target.
+- The bounds of a range are evaluated once.
+
+### match
+
+```
+match shape {
+  Circle(r) => { ... }
+  Rect(w, _) => return w
+  _ => { }
+}
+match opt { some(x) => { } none => { } }
+match res { ok(x) => { } err(msg) => { } }
+```
+
+Works on enums, optionals and results. Each arm is a block or one statement. Arms are separated by newlines, and must cover every case or end with `_`. A payload variant must bind every field. For `void!`, write `ok => ...`.
+
+## 5. Expressions
+
+Precedence, loosest first:
+
+1. `??`
+2. `||`
+3. `&&`
+4. `== != < <= > >=` (do not chain)
+5. `|` `^`
+6. `&`
+7. `<< >>`
+8. `+ - +% -%`
+9. `* / % *%`
+10. unary `- ! ~`
+11. postfix `f(x)` `x.name` `x[i]` `x[a..b]` `x?`
+
+Operands evaluate left to right. `&&`, `||` and `??` evaluate the right side only when needed.
+
+- Integer `+ - * / %` and negation trap on overflow and on division by zero. `/` truncates toward zero, and `%` takes the sign of the left side. `+% -% *%` wrap instead.
+- `<<` drops high bits. `>>` keeps the sign. The shift amount must be 0 to 63, or the program traps.
+- `+` also joins strings.
+- `==` and `!=` work on `int float bool str` and on enums with no payloads. `<` and friends work on `int float str`; strings compare by byte.
+- `x[i]` on an array traps when out of range. On a `str` it gives the byte as an `int`. On a map it gives `V?`.
+- `x[a..b]` copies part of an array or string. Either end may be left out. It traps unless `0 <= a <= b <= len`.
+- `[1, 2]` array; `[0; n]` n copies of a value; `["a": 1]` map; `[]` and `[:]` empty, where the type is known.
+- `Point(x: 1, y: 2)` builds a struct; every field is named, in any order.
+- `Shape.Circle(2.0)`, `Shape.Empty` build enum values; `alias.Shape.Empty` from a module.
+- `r?` on a result gives its value, or returns the error from the current function, which must return some `U!`. On an optional it gives the value or returns `none` from a function returning some `U?`.
+- `a ?? b` gives the value in optional or result `a`, else `b`. `b` may also be `return ...`, `break`, `continue` or `panic(...)`.
+
+### Changing values
+
+`xs.push(v)`, `xs.pop()`, `xs.sort()`, `m.remove(k)` and calls that pass a `mut` argument change a variable. Two rules keep that easy to follow:
+
+- They may only be the whole expression of a statement, `let`/`var`, assignment, `return` or `match`, optionally followed by `?` or `??`.
+- A variable passed as `mut` may not appear in any other argument of the same call.
+
+Changes made through a `mut` parameter are visible to the caller at once, whatever the call returns.
+
+`mut` is written at the call as well: `bump(mut xs)`, `bump(mut grid[2])`. The target must start at a `var` or a `mut` parameter and cannot go through a map.
+
+## 6. Built-in functions
+
+| Function | Result |
+|---|---|
+| `str(x)` | text of an `int`, `float`, `bool` or `str`. Floats use the shortest form that reads back the same, always with `.`, an exponent, `inf` or `nan`. |
+| `int(x)` | float to int, truncating; traps when out of range or NaN |
+| `float(x)` | int to float |
+| `parse_int(s)`, `parse_float(s)` | `int?`, `float?`; the whole string must match. `parse_int` takes an optional `-` and decimal digits. |
+| `byte(n)` | one-byte string; traps unless 0 to 255 |
+| `abs min max` | on `int` or `float` |
+| `sqrt floor ceil sin cos ln exp` , `pow(a, b)` | on `float` |
+| `select(c, a, b)` | `a` if `c` else `b`; both evaluated, no branch. `c` is `secret bool`; `a`, `b` are `int` or `bool`. The result is secret. |
+| `panic(msg)` | stops the program |
+| `some(x) none ok(x) ok() err(msg)` | optionals and results |
+
+## 7. Built-in methods
+
+- `str`: `len()`, `find(sub) -> int?` (first match), `contains(sub)`, `starts_with(p)`, `ends_with(p)`, `split(sep) -> [str]` (traps on an empty separator), `replace(from, to)` (every match; traps on an empty `from`), `trim()` (ASCII whitespace), `lower()`, `upper()` (ASCII only)
+- `[T]`: `len()`, `push(v)`, `pop() -> T?`, `sort()` (ascending, for `int float str`, never secrets); `join(sep) -> str` for `[str]`
+- `[K: V]`: `len()`, `has(k)`, `keys() -> [K]`, `remove(k) -> V?`; `m[k] = v` inserts or replaces, and a replaced key keeps its position
+
+## 8. Capabilities
+
+There is no global way to print, read a file, see the time or get random numbers. Each needs a value of a capability type. No expression creates one: they arrive only as parameters of `main` and are passed on from there. So `main`'s parameter list states everything the whole program can do, imported modules included.
+
+```
+fn main(io: Console, fs: Files) -> void! { ... }
+```
+
+`main` takes each capability at most once, in any order, and returns `void`, `int` (exit code, 0 to 255) or `void!` (an error is printed to stderr and exits with 1).
+
+| Capability | Methods |
+|---|---|
+| `Console` | `print(s)` adds a newline, `write(s)`, `error(s)` to stderr with a newline, `read_line() -> str?` without the newline, `read_secret() -> secret str?` with terminal echo off |
+| `Files` | `read(p) -> str!`, `read_secret(p) -> secret str!`, `write(p, s) -> void!`, `append(p, s) -> void!`, `remove(p) -> void!` (files only), `make_dir(p) -> void!`, `exists(p) -> bool`, `list(p) -> [str]!` sorted bare names, `only(dir) -> Files!`, `readonly() -> Files` |
+| `Env` | `args() -> [str]` without the program name, `get(name) -> str?`, `secret(name) -> secret str?` |
+| `Clock` | `now() -> int` Unix time in ms, `ticks() -> int` monotonic ns |
+| `Random` | `int(lo, hi) -> int` with both ends included, `bytes(n) -> secret str`; from the operating system's secure generator |
+| `Declassify` | `reveal(x)` turns `secret T` into `T` |
+
+`fs.only(dir)` gives a `Files` whose paths are relative to `dir` and cannot leave it. The directory is opened once; each path is then resolved beneath it one component at a time, and absolute paths, `..` components and symbolic links are refused, so there is nothing to race. `dir` itself follows the rules of the `Files` it came from. `readonly()` refuses `write`, `append`, `remove` and `make_dir`. Neither can be undone. A path containing a zero byte is always an error. `exists` is false for a refused path.
+
+On macOS the program also asks the kernel to enforce this at startup: no network or new processes ever, and no file access unless `main` takes `Files`. On other systems only the language rules apply.
+
+## 9. Secrets
+
+A value of type `secret T` cannot affect anything public, except through `Declassify`.
+
+- Operators with a secret operand give a secret result. `secret int` allows `+ - * +% -% *% & | ^ ~ << >>` and comparisons. Arithmetic on secrets always wraps, because a trap would leak. Shift amounts must be public. `/` and `%` are not allowed.
+- `secret bool` allows `! && || == !=`. With a secret on the left, both sides are evaluated.
+- `secret str` allows `+`, `==`, `!=`, `len()`, `[i]`, `[a..b]` and interpolation into a string, which makes the result secret. `secret int` and `secret bool` have no text form, because its length would leak. `byte(n)` of a secret keeps the low 8 bits. **Length is public.**
+- A secret cannot be the condition of `if`, `while` or `assert`, an index, a bound, a repeat count, a map key, or an argument where a public type is expected. Use `select` to choose.
+- Because of this no branch or address depends on a secret. Equality of secret strings takes the same time wherever they differ.
+- Heap memory that held a secret is wiped when freed. Copies in registers and on the stack are not. Core dumps are off.
+
+## 10. Failure
+
+A trap prints `trap: place: reason`, where the place is usually `file:line:col`, to stderr and exits with code 101. It cannot be caught. Traps: overflow, division by zero, bad index or slice, failed `assert`, `panic`, failed conversion, running out of memory or stack.
+
+## 11. Commands
+
+```
+sotto run file.sot [args]
+sotto build file.sot [-o out]
+sotto check file.sot
+sotto test file.sot
+sotto audit file.sot      // what the program can touch, and where
+sotto emit file.sot       // print the generated C
+sotto guide               // the language on one page
+```
+
+Options go before the file. `--json` prints errors, test results and audits as one JSON object. `--allow Console,Files=dir` makes `run`, `build`, `check` and `audit` refuse a program whose `main` asks for any other capability; `Files=dir` also confines `Files` to that directory. Use it to run code you have not read.
+
+Compile errors look like `file:line:col: error: message` and exit with 1. Independent errors are all reported in one go.
+
+## 12. Not in 0.1
+
+Generics, closures, methods on your own types, threads, networking, private module members, a package manager.

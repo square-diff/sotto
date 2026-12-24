@@ -1,0 +1,5 @@
+// trap: overflow
+fn neg(x: int) -> int { return -x }
+fn main() {
+  let _ = neg(-9223372036854775807 - 1)
+}

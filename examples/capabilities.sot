@@ -1,0 +1,14 @@
+// Why capabilities matter: you can use code you have not read. lib/textstats.sot
+// gets a string and returns numbers. main keeps Console and Files to itself, so
+// the helper has no way to send that string anywhere. `sotto audit` shows this.
+use "lib/textstats.sot" as stats
+
+fn main(io: Console, fs: Files) -> void! {
+  // Even our own access is narrowed: this directory only, no writes.
+  let here = fs.only(".")?.readonly()
+  let s = stats.measure(here.read("capabilities.sot")?)
+  io.print("lines: {s.lines}")
+  io.print("bytes: {s.bytes}")
+  io.print("longest line: {s.longest}")
+  return ok()
+}

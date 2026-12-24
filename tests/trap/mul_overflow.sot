@@ -1,0 +1,5 @@
+// trap: overflow
+fn sq(x: int) -> int { return x * x }
+fn main() {
+  let _ = sq(4_000_000_000)
+}

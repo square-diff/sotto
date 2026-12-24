@@ -1,0 +1,5 @@
+// error: statement
+fn main() {
+  var xs = [1, 2]
+  let n = xs.len() + (xs.pop() ?? 0)
+}

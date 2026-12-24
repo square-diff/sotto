@@ -1,0 +1,7 @@
+// error: none
+fn main() {
+  let o: int? = none
+  match o {
+    some(x) => { }
+  }
+}

@@ -1,0 +1,4 @@
+// error: read
+fn main(io: Console) {
+  let _ = io.read("x")
+}

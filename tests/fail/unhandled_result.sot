@@ -1,0 +1,5 @@
+// error: unused
+fn f() -> int! { return ok(1) }
+fn main() {
+  f()
+}

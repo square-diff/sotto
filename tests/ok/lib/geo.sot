@@ -1,0 +1,17 @@
+const SIDES = 4
+
+struct Point { x: int, y: int }
+enum Kind { Dot, Line(Point, Point) }
+
+fn origin() -> Point {
+  return Point(x: 0, y: 0)
+}
+
+fn manhattan(a: Point, b: Point) -> int {
+  return abs(a.x - b.x) + abs(a.y - b.y)
+}
+
+fn shift(p: mut Point, by: int) {
+  p.x += by
+  p.y += by
+}

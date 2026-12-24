@@ -1,0 +1,4 @@
+// error: float
+fn main() {
+  let x: float = 1
+}

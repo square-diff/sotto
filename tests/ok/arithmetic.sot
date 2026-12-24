@@ -1,0 +1,22 @@
+fn main(io: Console) {
+  io.print("{17 + 5} {17 - 5} {17 * 5} {17 / 5} {17 % 5}")
+  io.print("{-17 / 5} {-17 % 5} {17 / -5} {17 % -5}")
+  io.print("{min(3, -4)} {max(3, -4)} {abs(-9)}")
+  io.print("{1_000 + 0xff} {'a'}")
+  var x = 10
+  x += 5
+  io.print(str(x))
+  x -= 3
+  io.print(str(x))
+  x *= 4
+  io.print(str(x))
+  x /= 5
+  io.print(str(x))
+  x %= 4
+  io.print(str(x))
+  io.print(str(9223372036854775807))
+  io.print(str(-9223372036854775807 - 1))
+  let good = parse_int("-42") ?? 0
+  let bad = parse_int("4x") ?? 7
+  io.print("{good} {bad}")
+}

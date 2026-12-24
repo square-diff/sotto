@@ -1,0 +1,24 @@
+fn show(xs: [int]) -> str {
+  var parts: [str] = []
+  for x in xs {
+    parts.push(str(x))
+  }
+  return parts.join(" ")
+}
+
+fn main(io: Console) {
+  var grid = [[0; 3]; 2]
+  grid[0][1] = 5
+  io.print(show(grid[0]))
+  io.print(show(grid[1]))
+  grid[1] = [7, 8, 9]
+  grid[1][2] += 1
+  grid[0].push(4)
+  for row in grid {
+    io.print(show(row))
+  }
+  var names = [["a"], []]
+  names[1].push("b")
+  names[1].push("c")
+  io.print(names[0].join("") + "/" + names[1].join(""))
+}

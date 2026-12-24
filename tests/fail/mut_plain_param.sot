@@ -1,0 +1,5 @@
+// error: xs
+fn f(xs: [int]) {
+  xs.push(1)
+}
+fn main() { }

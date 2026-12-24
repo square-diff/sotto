@@ -1,0 +1,134 @@
+// Usage: sotto run calculator.sot "2 + 3 * (4 - 1)"
+// Integers, + - * /, parentheses and unary minus.
+enum Expr {
+  Num(int)
+  Neg(Expr)
+  Bin(str, Expr, Expr)
+}
+
+// An expression and the position just after it.
+struct Parsed { expr: Expr, next: int }
+
+fn skip(s: str, at: int) -> int {
+  var i = at
+  while i < s.len() && s[i] == ' ' {
+    i += 1
+  }
+  return i
+}
+
+fn peek(s: str, at: int) -> str {
+  if at < s.len() {
+    return s[at..at + 1]
+  }
+  return ""
+}
+
+fn is_digit(c: int) -> bool {
+  return c >= '0' && c <= '9'
+}
+
+fn atom(s: str, at: int) -> Parsed! {
+  let i = skip(s, at)
+  let c = peek(s, i)
+  if c == "-" {
+    let inner = atom(s, i + 1)?
+    return ok(Parsed(expr: Expr.Neg(inner.expr), next: inner.next))
+  }
+  if c == "(" {
+    let inner = sum(s, i + 1)?
+    let close = skip(s, inner.next)
+    if peek(s, close) != ")" {
+      return err("expected ) at {close}")
+    }
+    return ok(Parsed(expr: inner.expr, next: close + 1))
+  }
+  var end = i
+  while end < s.len() && is_digit(s[end]) {
+    end += 1
+  }
+  if end == i {
+    return err("expected a number at {i}")
+  }
+  let n = parse_int(s[i..end]) ?? return err("number too large at {i}")
+  return ok(Parsed(expr: Expr.Num(n), next: end))
+}
+
+fn product(s: str, at: int) -> Parsed! {
+  var left = atom(s, at)?
+  while true {
+    let i = skip(s, left.next)
+    let op = peek(s, i)
+    if op != "*" && op != "/" {
+      break
+    }
+    let right = atom(s, i + 1)?
+    left = Parsed(expr: Expr.Bin(op, left.expr, right.expr), next: right.next)
+  }
+  return ok(left)
+}
+
+fn sum(s: str, at: int) -> Parsed! {
+  var left = product(s, at)?
+  while true {
+    let i = skip(s, left.next)
+    let op = peek(s, i)
+    if op != "+" && op != "-" {
+      break
+    }
+    let right = product(s, i + 1)?
+    left = Parsed(expr: Expr.Bin(op, left.expr, right.expr), next: right.next)
+  }
+  return ok(left)
+}
+
+fn parse(s: str) -> Expr! {
+  let done = sum(s, 0)?
+  let end = skip(s, done.next)
+  if end != s.len() {
+    return err("unexpected input at {end}")
+  }
+  return ok(done.expr)
+}
+
+// shortcut: overflow still traps; check ranges here if input is untrusted.
+fn eval(e: Expr) -> int! {
+  match e {
+    Num(n) => return ok(n)
+    Neg(a) => return ok(-eval(a)?)
+    Bin(op, a, b) => {
+      let x = eval(a)?
+      let y = eval(b)?
+      if op == "+" {
+        return ok(x + y)
+      }
+      if op == "-" {
+        return ok(x - y)
+      }
+      if op == "*" {
+        return ok(x * y)
+      }
+      if y == 0 {
+        return err("division by zero")
+      }
+      return ok(x / y)
+    }
+  }
+}
+
+fn calculate(s: str) -> int! {
+  return ok(eval(parse(s)?)?)
+}
+
+fn main(io: Console, env: Env) -> void! {
+  let input = env.args().join(" ")
+  io.print(str(calculate(input)?))
+  return ok()
+}
+
+test "precedence and errors" {
+  assert (calculate("2 + 3 * (4 - 1)") ?? 0) == 11
+  assert (calculate("-8 / 3 - 1") ?? 0) == -3
+  assert (calculate("1 +") ?? -99) == -99
+  assert (calculate("1 / 0") ?? -99) == -99
+}

@@ -1,0 +1,5 @@
+// error: argument
+fn f(a: int) { }
+fn main() {
+  f(1, 2)
+}

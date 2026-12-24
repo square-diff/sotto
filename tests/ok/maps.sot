@@ -1,0 +1,37 @@
+fn dump(io: Console, m: [str: int]) {
+  var parts: [str] = []
+  for k, v in m {
+    parts.push("{k}={v}")
+  }
+  io.print(parts.join(" "))
+}
+
+fn main(io: Console) {
+  var m = ["b": 2, "a": 1]
+  m["c"] = 3
+  dump(io, m)
+  m["b"] = 20
+  dump(io, m)
+  let gone = m.remove("a") ?? -1
+  io.print(str(gone))
+  dump(io, m)
+  m["a"] = 5
+  dump(io, m)
+  io.print("{m.len()}")
+  io.print(str(m.has("a")))
+  io.print(str(m.has("q")))
+  io.print(m.keys().join(","))
+  io.print(str(m["zz"] ?? -1))
+  io.print(str(m["c"] ?? -1))
+  let removed = m.remove("zz") ?? 99
+  io.print(str(removed))
+
+  var n: [int: str] = [:]
+  n[10] = "ten"
+  n[2] = "two"
+  for k, v in n {
+    io.print("{k} {v}")
+  }
+  var e: [str: int] = [:]
+  io.print(str(e.len()))
+}

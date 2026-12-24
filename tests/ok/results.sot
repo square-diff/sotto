@@ -1,0 +1,40 @@
+fn divide(a: int, b: int) -> int! {
+  if b == 0 {
+    return err("divide by zero")
+  }
+  return ok(a / b)
+}
+
+fn chain(io: Console, a: int, b: int, c: int) -> int! {
+  let x = divide(a, b)?
+  io.print("first ok")
+  let y = divide(x, c)?
+  io.print("second ok")
+  return ok(y)
+}
+
+fn report(io: Console, r: int!) {
+  match r {
+    ok(v) => io.print("value {v}")
+    err(m) => io.print("failed: {m}")
+  }
+}
+
+fn run(io: Console) -> void! {
+  report(io, chain(io, 100, 5, 2))
+  report(io, chain(io, 100, 0, 2))
+  report(io, chain(io, 100, 5, 0))
+  let v = chain(io, 9, 3, 1)?
+  io.print(str(v))
+  let w = divide(1, 0)?
+  io.print("unreachable {w}")
+  return ok()
+}
+
+fn main(io: Console) -> void! {
+  match run(io) {
+    ok => io.print("done")
+    err(m) => io.print("run: " + m)
+  }
+  return ok()
+}

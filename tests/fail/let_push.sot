@@ -1,0 +1,5 @@
+// error: cannot be changed
+fn main() {
+  let xs = [1]
+  xs.push(2)
+}

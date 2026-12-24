@@ -1,0 +1,16 @@
+fn main(io: Console) {
+  io.print("{1.5} {2.0} {100.0} {-2.5}")
+  io.print(str(0.1 + 0.2))
+  io.print(str(1.0 / 3.0))
+  io.print(str(sqrt(16.0)))
+  io.print(str(sqrt(2.0)))
+  io.print("{floor(-1.5)} {ceil(-1.5)} {floor(1.5)}")
+  io.print(str(pow(2.0, 10.0)))
+  let zero = 0.0
+  io.print("{1.0 / zero} {-1.0 / zero}")
+  io.print(str(sqrt(-1.0)))
+  io.print("{int(-2.9)} {int(2.9)} {float(3)}")
+  io.print("{abs(-0.5)} {min(1.5, 2.5)} {max(1.5, 2.5)}")
+  io.print(str(0.25 * 4.0 == 1.0))
+  io.print("{sin(0.0)} {cos(0.0)} {ln(1.0)} {exp(0.0)}")
+}

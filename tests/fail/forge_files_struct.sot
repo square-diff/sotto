@@ -1,0 +1,5 @@
+// error: files
+fn make() -> Files {
+  return Files()
+}
+fn main() { }

@@ -1,0 +1,634 @@
+// Sotto runtime. The compiler puts this at the top of every program.
+#define _DARWIN_C_SOURCE
+#define _GNU_SOURCE
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <math.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/random.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <termios.h>
+#include <time.h>
+#include <unistd.h>
+
+typedef int64_t i64;
+typedef uint64_t u64;
+#define LIKELY(x) __builtin_expect(!!(x), 1)
+#define UNLIKELY(x) __builtin_expect(!!(x), 0)
+#define NOINLINE __attribute__((noinline))
+#define COLD __attribute__((noinline, cold, noreturn))
+// Reference count of static data: far from zero, and never 1, so it is always copied before a change.
+#define IMMORTAL (INT64_C(1) << 62)
+
+// ---- stopping
+
+static struct termios saved_tty;
+static volatile sig_atomic_t tty_hidden;
+
+static void show_tty(void) {
+  if (tty_hidden) tcsetattr(0, TCSANOW, &saved_tty);
+  tty_hidden = 0;
+}
+static COLD void trap(const char *at, const char *why) {
+  fflush(stdout);
+  show_tty();
+  fprintf(stderr, "trap: %s: %s\n", at, why);
+  _exit(101);
+}
+static void on_overflow(int sig) {
+  // Sotto code cannot reach a bad address any other way than by running off the stack.
+  static const char msg[] = "trap: stack overflow\n";
+  show_tty();
+  if (write(2, msg, sizeof msg - 1)) {}
+  _exit(101);
+}
+static void on_interrupt(int sig) {
+  show_tty();
+  signal(sig, SIG_DFL);
+  raise(sig);
+}
+
+// ---- memory
+
+static i64 size_of(i64 base, i64 n, i64 each) {
+  i64 r;
+  if (UNLIKELY(__builtin_mul_overflow(n, each, &r) || __builtin_add_overflow(r, base, &r))) trap("memory", "out of memory");
+  return r;
+}
+static inline void *obj_alloc(i64 n) {
+  void *p = malloc(n);
+  if (UNLIKELY(!p)) trap("memory", "out of memory");
+  return p;
+}
+static inline void *obj_grow(void *p, i64 n) {
+  p = realloc(p, n);
+  if (UNLIKELY(!p)) trap("memory", "out of memory");
+  return p;
+}
+static void wipe(void *p, size_t n) {
+  memset(p, 0, n);
+  __asm__ volatile("" : : "r"(p) : "memory");
+}
+
+typedef struct Obj { i64 rc; void (*fin)(void *); } Obj;
+// Dead objects wait in a list instead of recursing, so freeing a long chain cannot overflow the stack.
+static Obj *dead;
+static bool freeing;
+static NOINLINE void obj_free(void *p) {
+  Obj *o = p;
+  if (!o->fin) { free(o); return; }
+  o->rc = (i64)(intptr_t)dead;
+  dead = o;
+  if (freeing) return;
+  freeing = 1;
+  while (dead) {
+    o = dead;
+    dead = (Obj *)(intptr_t)o->rc;
+    o->fin(o);
+    free(o);
+  }
+  freeing = 0;
+}
+
+// ---- strings
+
+typedef struct Str { i64 rc, len, cap, secret; char d[]; } Str;  // d[len] is always 0
+
+static Str *str_alloc(i64 cap) {
+  Str *s = obj_alloc(size_of(sizeof *s + 1, cap, 1));
+  s->rc = 1; s->len = 0; s->cap = cap; s->secret = 0; s->d[0] = 0;
+  return s;
+}
+static NOINLINE void str_free(Str *s) {
+  if (s->secret) wipe(s->d, s->cap);
+  free(s);
+}
+static inline Str *ret_s(Str *s) { s->rc++; return s; }
+static inline void rel_s(Str *s) { if (--s->rc == 0) str_free(s); }
+#define ret_Ss ret_s
+#define rel_Ss rel_s
+static inline void str_mark(Str *s) { s->secret = 1; }
+
+static Str *str_new(const char *d, i64 n) {
+  Str *s = str_alloc(n);
+  memcpy(s->d, d, n);
+  s->d[n] = 0;
+  s->len = n;
+  return s;
+}
+/// Makes room for `cap` bytes in a string nobody else holds.
+static Str *str_reserve(Str *s, i64 cap) {
+  if (cap <= s->cap) return s;
+  if (cap < s->cap * 2) cap = s->cap * 2;
+  if (!s->secret) {
+    s = obj_grow(s, size_of(sizeof *s + 1, cap, 1));
+    s->cap = cap;
+    return s;
+  }
+  Str *t = str_alloc(cap);
+  memcpy(t->d, s->d, s->len + 1);
+  t->len = s->len;
+  t->secret = 1;
+  str_free(s);
+  return t;
+}
+static Str *str_append(Str *a, Str *b) {
+  i64 n = b->len, total = size_of(a->len, n, 1);
+  bool same = a == b;
+  if (a->rc != 1) {
+    Str *t = str_alloc(total);
+    memcpy(t->d, a->d, a->len);
+    t->len = a->len;
+    t->secret = a->secret;
+    a->rc--;
+    a = t;
+    same = 0;
+  } else {
+    a = str_reserve(a, total);
+  }
+  memcpy(a->d + a->len, same ? a->d : b->d, n);
+  a->len = total;
+  a->d[total] = 0;
+  return a;
+}
+static Str *str_join(i64 n, Str **parts) {
+  i64 total = 0;
+  for (i64 i = 0; i < n; i++) total = size_of(total, parts[i]->len, 1);
+  Str *s = str_alloc(total);
+  for (i64 i = 0; i < n; i++) {
+    memcpy(s->d + s->len, parts[i]->d, parts[i]->len);
+    s->len += parts[i]->len;
+  }
+  s->d[total] = 0;
+  return s;
+}
+static inline bool str_eq(Str *a, Str *b) {
+  return a == b || (a->len == b->len && !memcmp(a->d, b->d, a->len));
+}
+static int str_cmp(Str *a, Str *b) {
+  int c = memcmp(a->d, b->d, a->len < b->len ? a->len : b->len);
+  return c ? c : (a->len > b->len) - (a->len < b->len);
+}
+
+// Constant-time helpers. The empty asm hides values from the optimizer, which could otherwise add a branch.
+static inline u64 hide(u64 x) {
+  __asm__ volatile("" : "+r"(x));
+  return x;
+}
+static inline bool ct_bool(bool x) { return (bool)hide(x); }
+static inline i64 ct_select(bool c, i64 a, i64 b) {
+  u64 m = 0 - hide(c);
+  return (i64)(((u64)a & m) | ((u64)b & ~m));
+}
+static NOINLINE bool str_ct_eq(Str *a, Str *b) {
+  if (a->len != b->len) return 0;  // length is public
+  u64 diff = 0;
+  for (i64 i = 0; i < a->len; i++) diff = hide(diff | (unsigned char)(a->d[i] ^ b->d[i]));
+  return (bool)hide(((diff - 1) >> 63) & 1);
+}
+
+static i64 str_at(Str *s, Str *sub, i64 from) {
+  if (sub->len > s->len - from) return -1;
+  if (!sub->len) return from;
+  char *p = memmem(s->d + from, s->len - from, sub->d, sub->len);
+  return p ? p - s->d : -1;
+}
+static bool str_find(Str *s, Str *sub, i64 *out) {
+  i64 i = str_at(s, sub, 0);
+  if (out && i >= 0) *out = i;
+  return i >= 0;
+}
+static bool str_starts_with(Str *s, Str *p) { return s->len >= p->len && !memcmp(s->d, p->d, p->len); }
+static bool str_ends_with(Str *s, Str *p) { return s->len >= p->len && !memcmp(s->d + s->len - p->len, p->d, p->len); }
+static bool is_space(char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
+static Str *str_trim(Str *s) {
+  i64 a = 0, b = s->len;
+  while (a < b && is_space(s->d[a])) a++;
+  while (b > a && is_space(s->d[b - 1])) b--;
+  return str_new(s->d + a, b - a);
+}
+static Str *str_lower(Str *s) {
+  Str *t = str_new(s->d, s->len);
+  for (i64 i = 0; i < t->len; i++) if (t->d[i] >= 'A' && t->d[i] <= 'Z') t->d[i] += 32;
+  return t;
+}
+static Str *str_upper(Str *s) {
+  Str *t = str_new(s->d, s->len);
+  for (i64 i = 0; i < t->len; i++) if (t->d[i] >= 'a' && t->d[i] <= 'z') t->d[i] -= 32;
+  return t;
+}
+static Str *str_replace(Str *s, Str *from, Str *to) {
+  Str *out = str_alloc(s->len);
+  i64 i = 0;
+  for (;;) {
+    i64 j = str_at(s, from, i), n = (j < 0 ? s->len : j) - i;
+    out = str_reserve(out, size_of(out->len + n, to->len, 1));
+    memcpy(out->d + out->len, s->d + i, n);
+    out->len += n;
+    if (j < 0) break;
+    memcpy(out->d + out->len, to->d, to->len);
+    out->len += to->len;
+    i = j + from->len;
+  }
+  out->d[out->len] = 0;
+  return out;
+}
+static Str *str_int(i64 n) {
+  char b[24], *p = b + sizeof b;
+  u64 u = n < 0 ? 0 - (u64)n : (u64)n;
+  do *--p = '0' + u % 10; while (u /= 10);
+  if (n < 0) *--p = '-';
+  return str_new(p, b + sizeof b - p);
+}
+static Str *str_float(double x) {
+  char b[40];
+  if (isnan(x)) return str_new("nan", 3);
+  if (isinf(x)) return x < 0 ? str_new("-inf", 4) : str_new("inf", 3);
+  // 15 digits always survive the trip for normal numbers, and %g drops trailing zeros.
+  for (int p = fabs(x) < 2.3e-308 ? 1 : 15; p <= 17; p++) {
+    snprintf(b, sizeof b, "%.*g", p, x);
+    if (strtod(b, 0) == x) break;
+  }
+  if (!strpbrk(b, ".e")) strcat(b, ".0");
+  return str_new(b, strlen(b));
+}
+static Str *str_bool(bool b) { return b ? str_new("true", 4) : str_new("false", 5); }
+static Str *str_byte(i64 n) {
+  char c = (char)n;
+  return str_new(&c, 1);
+}
+static bool parse_int(Str *s, i64 *out) {
+  i64 i = s->len && s->d[0] == '-', r = 0;
+  bool neg = i;
+  if (i == s->len) return 0;
+  for (; i < s->len; i++) {
+    if (s->d[i] < '0' || s->d[i] > '9') return 0;
+    int d = s->d[i] - '0';
+    if (__builtin_mul_overflow(r, 10, &r) || __builtin_add_overflow(r, neg ? -d : d, &r)) return 0;
+  }
+  *out = r;
+  return 1;
+}
+static bool parse_float(Str *s, double *out) {
+  // strtod also takes spaces, hex, inf and nan, so check the shape first.
+  char *p = s->d;
+  #define DIGITS if (*p < '0' || *p > '9') return 0; while (*p >= '0' && *p <= '9') p++;
+  if (*p == '-') p++;
+  DIGITS
+  if (*p == '.') { p++; DIGITS }
+  if (*p == 'e' || *p == 'E') { p++; if (*p == '+' || *p == '-') p++; DIGITS }
+  if (p != s->d + s->len) return 0;
+  *out = strtod(s->d, 0);
+  return isfinite(*out);
+}
+
+//ARRAY_OF_STR
+static inline struct As *ret_As(struct As *a) { a->rc++; return a; }
+static inline void rel_As(struct As *a) { if (--a->rc == 0) obj_free(a); }
+
+static struct As *str_split(Str *s, Str *sep) {
+  struct As *a = As_new(4);
+  i64 i = 0, j;
+  while ((j = str_at(s, sep, i)) >= 0) {
+    a = As_push(a, str_new(s->d + i, j - i));
+    i = j + sep->len;
+  }
+  return As_push(a, str_new(s->d + i, s->len - i));
+}
+static Str *str_concat(struct As *a, Str *sep) {
+  i64 total = 0;
+  for (i64 i = 0; i < a->len; i++) total = size_of(size_of(total, a->d[i]->len, 1), i > 0, sep->len);
+  Str *s = str_alloc(total);
+  char *p = s->d;
+  for (i64 i = 0; i < a->len; i++) {
+    if (i) { memcpy(p, sep->d, sep->len); p += sep->len; }
+    memcpy(p, a->d[i]->d, a->d[i]->len);
+    p += a->d[i]->len;
+  }
+  *p = 0;
+  s->len = total;
+  return s;
+}
+static int cmp_int(const void *a, const void *b) { i64 x = *(i64 *)a, y = *(i64 *)b; return (x > y) - (x < y); }
+static int cmp_float(const void *a, const void *b) {
+  double x = *(double *)a, y = *(double *)b;
+  if (isnan(x) || isnan(y)) return isnan(x) - isnan(y);  // NaN goes last
+  return (x > y) - (x < y);
+}
+static int cmp_str(const void *a, const void *b) { return str_cmp(*(Str **)a, *(Str **)b); }
+
+// ---- hashing: SipHash-1-3 with a random key, so crafted keys cannot force collisions
+
+static u64 hash_key[2];
+#define ROT(x, n) ((x) << (n) | (x) >> (64 - (n)))
+#define SIP a += b; b = ROT(b, 13) ^ a; a = ROT(a, 32); c += d; d = ROT(d, 16) ^ c; \
+            a += d; d = ROT(d, 21) ^ a; c += b; b = ROT(b, 17) ^ c; c = ROT(c, 32);
+static inline uint32_t sip(const char *p, i64 n) {
+  u64 a = hash_key[0] ^ 0x736f6d6570736575, b = hash_key[1] ^ 0x646f72616e646f6d;
+  u64 c = hash_key[0] ^ 0x6c7967656e657261, d = hash_key[1] ^ 0x7465646279746573;
+  u64 m, last = (u64)n << 56;
+  for (; n >= 8; n -= 8, p += 8) { memcpy(&m, p, 8); d ^= m; SIP a ^= m; }
+  for (i64 i = 0; i < n; i++) last |= (u64)(unsigned char)p[i] << (8 * i);
+  d ^= last; SIP a ^= last;
+  c ^= 0xff; SIP SIP SIP
+  a ^= b ^ c ^ d;
+  return (uint32_t)(a ^ a >> 32);
+}
+static inline uint32_t hash_str(Str *s) { return sip(s->d, s->len); }
+static inline uint32_t hash_int(i64 n) { return sip((char *)&n, 8); }
+static inline bool same_int(i64 a, i64 b) { return a == b; }
+
+// ---- console, environment, clock, random
+
+static void io_out(Str *s, bool newline) {
+  fwrite(s->d, 1, s->len, stdout);
+  if (newline) putchar('\n');
+}
+static void io_err(Str *s) {
+  fflush(stdout);
+  fwrite(s->d, 1, s->len, stderr);
+  fputc('\n', stderr);
+}
+static COLD void trap_str(const char *at, Str *why) {
+  fflush(stdout);
+  show_tty();
+  fprintf(stderr, "trap: %s: ", at);
+  io_err(why);
+  _exit(101);
+}
+static bool io_line(bool secret, Str **out) {
+  static char buf[65536];
+  static ssize_t at, end;
+  bool any = 0, hidden = 0;
+  Str *s = str_alloc(80);
+  s->secret = secret;
+  fflush(stdout);
+  if (secret && isatty(0) && !tcgetattr(0, &saved_tty)) {
+    struct termios t = saved_tty;
+    t.c_lflag &= ~(tcflag_t)ECHO;
+    tty_hidden = hidden = 1;
+    signal(SIGINT, on_interrupt);
+    signal(SIGTERM, on_interrupt);
+    if (tcsetattr(0, TCSAFLUSH, &t)) trap("Console.read_secret", "cannot turn off terminal echo");
+  }
+  for (bool done = 0; !done;) {
+    if (at == end) {
+      do end = read(0, buf, sizeof buf); while (end < 0 && errno == EINTR);
+      at = 0;
+      if (end <= 0) { end = 0; break; }
+    }
+    any = 1;
+    char *nl = memchr(buf + at, '\n', end - at);
+    i64 n = (nl ? nl : buf + end) - (buf + at);
+    s = str_reserve(s, size_of(s->len, n, 1));
+    memcpy(s->d + s->len, buf + at, n);
+    s->len += n;
+    s->d[s->len] = 0;
+    if (secret) wipe(buf + at, n);
+    at += n + (nl != 0);
+    done = nl != 0;
+  }
+  if (hidden) { show_tty(); fputc('\n', stderr); }
+  if (any) *out = s; else rel_s(s);
+  return any;
+}
+
+static int main_argc;
+static char **main_argv;
+static struct As *env_args(void) {
+  struct As *a = As_new(4);
+  for (int i = 1; i < main_argc; i++) a = As_push(a, str_new(main_argv[i], strlen(main_argv[i])));
+  return a;
+}
+static bool env_get(Str *name, Str **out) {
+  if (memchr(name->d, 0, name->len)) return 0;
+  char *v = getenv(name->d);
+  if (v) *out = str_new(v, strlen(v));
+  return v != 0;
+}
+static i64 clock_now(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_REALTIME, &t);
+  return (i64)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+static i64 clock_ticks(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (i64)t.tv_sec * 1000000000 + t.tv_nsec;
+}
+static void random_fill(void *p, i64 n) {
+  for (char *c = p; n > 0; c += 256, n -= 256)
+    if (getentropy(c, n < 256 ? n : 256)) trap("Random", "no randomness available");
+}
+static i64 random_int(i64 lo, i64 hi) {
+  u64 span = (u64)hi - (u64)lo + 1, r;  // 0 means the full 64-bit range
+  u64 limit = span ? UINT64_MAX - (UINT64_MAX % span + 1) % span : UINT64_MAX;
+  do random_fill(&r, 8); while (r > limit);
+  return (i64)((u64)lo + (span ? r % span : r));
+}
+static Str *random_bytes(i64 n) {
+  Str *s = str_alloc(n);
+  random_fill(s->d, n);
+  s->d[n] = 0;
+  s->len = n;
+  return s;
+}
+
+// ---- files
+
+typedef struct Files { i64 rc; void (*fin)(void *); int dir; bool readonly; } Files;  // dir < 0: not confined
+static void files_fin(void *p) {
+  Files *f = p;
+  if (f->dir >= 0) close(f->dir);
+}
+static inline Files *ret_F(Files *f) { f->rc++; return f; }
+static inline void rel_F(Files *f) { if (--f->rc == 0) obj_free(f); }
+static Files *files_new(int dir, bool readonly) {
+  Files *f = obj_alloc(sizeof *f);
+  *f = (Files){ 1, files_fin, dir, readonly };
+  return f;
+}
+static Files *files_root(void) { return files_new(-1, 0); }
+
+static Str *fs_error(const char *what, Str *path, const char *why) {
+  Str *s = str_alloc(0), *parts[] = { str_new(what, strlen(what)), str_new(" \"", 2), path, str_new("\": ", 3), str_new(why, strlen(why)) };
+  rel_s(s);
+  s = str_join(5, parts);
+  rel_s(parts[0]); rel_s(parts[1]); rel_s(parts[3]); rel_s(parts[4]);
+  return s;
+}
+typedef struct Spot { int dir; char *name; char *copy; const char *why; } Spot;
+
+/// Finds the directory and the last name of a path. A confined `Files` walks one component at a
+/// time from its open directory, refusing links, so nothing outside can be reached or raced.
+static Spot fs_spot(Files *f, Str *p, bool writes) {
+  Spot s = { AT_FDCWD, p->d, 0, 0 };
+  if (writes && f->readonly) { s.why = "this Files is read-only"; return s; }
+  if (memchr(p->d, 0, p->len)) { s.why = "path contains a zero byte"; return s; }
+  if (f->dir < 0) return s;
+  if (p->d[0] == '/') { s.why = "absolute paths are refused here"; return s; }
+  s.copy = obj_alloc(p->len + 1);
+  memcpy(s.copy, p->d, p->len + 1);
+  s.dir = fcntl(f->dir, F_DUPFD_CLOEXEC, 0);
+  s.name = 0;
+  if (s.dir < 0) s.why = strerror(errno);
+  for (char *save, *c = strtok_r(s.copy, "/", &save); c && !s.why; c = strtok_r(0, "/", &save)) {
+    if (!strcmp(c, ".")) continue;
+    if (!strcmp(c, "..")) { s.why = "`..` is refused here"; break; }
+    if (s.name) {
+      int next = openat(s.dir, s.name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+      if (next < 0) { s.why = strerror(errno); break; }
+      close(s.dir);
+      s.dir = next;
+    }
+    s.name = c;
+  }
+  if (!s.name) s.name = p->len ? "." : "";
+  return s;
+}
+static void fs_done(Spot *s) {
+  int e = errno;
+  if (s->copy && s->dir >= 0) close(s->dir);
+  free(s->copy);
+  errno = e;
+}
+/// Opens a path. Returns an error, or null with `*fd` set.
+static Str *fs_open(Files *f, Str *p, int flags, const char *what, int *fd) {
+  Spot s = fs_spot(f, p, (flags & O_ACCMODE) != O_RDONLY);
+  if (!s.why) {
+    *fd = openat(s.dir, s.name, flags | O_CLOEXEC | (f->dir >= 0 ? O_NOFOLLOW : 0), 0666);
+    if (*fd < 0) s.why = errno == ELOOP && f->dir >= 0 ? "symbolic links are refused here" : strerror(errno);
+  }
+  fs_done(&s);
+  return s.why ? fs_error(what, p, s.why) : 0;
+}
+static Str *fs_read(Files *f, Str *p, Str **out) {
+  int fd;
+  Str *err = fs_open(f, p, O_RDONLY, "read", &fd);
+  if (err) return err;
+  struct stat st;
+  Str *s = str_alloc(!fstat(fd, &st) && st.st_size > 0 ? st.st_size + 1 : 4096);
+  s->secret = 1;  // so that growing wipes the old copy, in case this is a secret
+  ssize_t n;
+  for (;;) {
+    if (s->len == s->cap) s = str_reserve(s, s->cap + 1);
+    n = read(fd, s->d + s->len, s->cap - s->len);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) break;
+    s->len += n;
+  }
+  if (n < 0) { err = fs_error("read", p, strerror(errno)); rel_s(s); close(fd); return err; }
+  close(fd);
+  s->d[s->len] = 0;
+  s->secret = 0;
+  *out = s;
+  return 0;
+}
+static Str *fs_write(Files *f, Str *p, Str *data, bool append) {
+  int fd;
+  Str *err = fs_open(f, p, O_WRONLY | O_CREAT | (append ? O_APPEND : O_TRUNC), "write", &fd);
+  if (err) return err;
+  for (i64 i = 0; i < data->len && !err;) {
+    ssize_t n = write(fd, data->d + i, data->len - i);
+    if (n >= 0) i += n;
+    else if (errno != EINTR) err = fs_error("write", p, strerror(errno));
+  }
+  if (close(fd) && !err) err = fs_error("write", p, strerror(errno));
+  return err;
+}
+static Str *fs_remove(Files *f, Str *p) {
+  Spot s = fs_spot(f, p, 1);
+  if (!s.why && unlinkat(s.dir, s.name, 0)) s.why = strerror(errno);
+  fs_done(&s);
+  return s.why ? fs_error("remove", p, s.why) : 0;
+}
+static Str *fs_make_dir(Files *f, Str *p) {
+  Spot s = fs_spot(f, p, 1);
+  if (!s.why && mkdirat(s.dir, s.name, 0777)) s.why = strerror(errno);
+  fs_done(&s);
+  return s.why ? fs_error("make_dir", p, s.why) : 0;
+}
+static bool fs_exists(Files *f, Str *p) {
+  struct stat st;
+  Spot s = fs_spot(f, p, 0);
+  bool r = !s.why && !fstatat(s.dir, s.name, &st, f->dir >= 0 ? AT_SYMLINK_NOFOLLOW : 0);
+  if (r && f->dir >= 0 && S_ISLNK(st.st_mode)) r = 0;
+  fs_done(&s);
+  return r;
+}
+static Str *fs_list(Files *f, Str *p, struct As **out) {
+  int fd;
+  Str *err = fs_open(f, p, O_RDONLY | O_DIRECTORY, "list", &fd);
+  if (err) return err;
+  DIR *d = fdopendir(fd);
+  if (!d) { err = fs_error("list", p, strerror(errno)); close(fd); return err; }
+  struct As *a = As_new(8);
+  for (struct dirent *e; (errno = 0, e = readdir(d));)
+    if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) a = As_push(a, str_new(e->d_name, strlen(e->d_name)));
+  if (errno) { err = fs_error("list", p, strerror(errno)); rel_As(a); closedir(d); return err; }
+  closedir(d);
+  qsort(a->d, a->len, sizeof a->d[0], cmp_str);
+  *out = a;
+  return 0;
+}
+static Str *fs_only(Files *f, Str *p, Files **out) {
+  int fd;
+  Str *err = fs_open(f, p, O_RDONLY | O_DIRECTORY, "only", &fd);
+  if (!err) *out = files_new(fd, f->readonly);
+  return err;
+}
+static Files *fs_readonly(Files *f) {
+  int fd = f->dir < 0 ? -1 : fcntl(f->dir, F_DUPFD_CLOEXEC, 0);
+  if (f->dir >= 0 && fd < 0) trap("Files.readonly", strerror(errno));
+  return files_new(fd, 1);
+}
+/// The `Files` for `main` when `--allow Files=dir` limits it.
+static Files *files_in(const char *dir) {
+  int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (fd < 0) trap(dir, strerror(errno));
+  return files_new(fd, 0);
+}
+
+// ---- start and end
+
+#ifdef __APPLE__
+int sandbox_init(const char *profile, uint64_t flags, char **error);
+#endif
+
+static void rt_start(int argc, char **argv, bool files, bool secrets) {
+  main_argc = argc;
+  main_argv = argv;
+  struct rlimit none = { 0, 0 };
+  setrlimit(RLIMIT_CORE, &none);
+  random_fill(hash_key, sizeof hash_key);
+  static char alt[65536];
+  stack_t ss = { .ss_sp = alt, .ss_size = sizeof alt };
+  sigaltstack(&ss, 0);
+  struct sigaction sa = { .sa_handler = on_overflow, .sa_flags = SA_ONSTACK };
+  sigaction(SIGSEGV, &sa, 0);
+  sigaction(SIGBUS, &sa, 0);
+#ifdef __APPLE__
+#ifdef __arm64__
+  // Ask the CPU to run instructions in time that does not depend on their data (PSTATE.DIT).
+  if (secrets) __asm__ volatile("msr s3_3_c4_c2_5, %0" : : "r"((u64)1 << 24));
+#endif
+  // A second wall behind the type checker. It fails when the program is already sandboxed, which is fine.
+  char *err;
+  sandbox_init(files ? "(version 1)(deny default)(allow file*)(allow sysctl-read)"
+                     : "(version 1)(deny default)(allow sysctl-read)", 0, &err);
+#endif
+}
+static void rt_flush(void) {
+  if (fflush(stdout) || ferror(stdout)) {
+    fputs("error: cannot write output\n", stderr);
+    _exit(1);
+  }
+}

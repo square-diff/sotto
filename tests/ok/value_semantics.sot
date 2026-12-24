@@ -1,0 +1,41 @@
+struct Bag { items: [int], name: str }
+
+fn grow(b: Bag) -> Bag {
+  var c = b
+  c.items.push(100)
+  c.name = c.name + "!"
+  return c
+}
+
+fn main(io: Console) {
+  let a = [1, 2]
+  var b = a
+  b.push(3)
+  b[0] = 9
+  io.print("{a.len()} {a[0]} {b.len()} {b[0]}")
+
+  let one = Bag(items: [1], name: "one")
+  let two = grow(one)
+  io.print("{one.name} {one.items.len()}")
+  io.print("{two.name} {two.items.len()}")
+
+  var m = ["x": 1]
+  let n = m
+  m["x"] = 2
+  m["y"] = 3
+  io.print("{n.len()} {m.len()}")
+  for k, v in n {
+    io.print("{k}={v}")
+  }
+
+  var grid = [[1], [2]]
+  let snapshot = grid
+  grid[0][0] = 50
+  io.print("{snapshot[0][0]} {grid[0][0]}")
+
+  var xs = [1, 2, 3]
+  for x in xs {
+    xs.push(x * 10)
+  }
+  io.print("{xs.len()} {xs[3]} {xs[5]}")
+}

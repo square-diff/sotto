@@ -1,0 +1,54 @@
+struct P { x: int, tags: [str] }
+
+fn bump(n: mut int) {
+  n += 1
+}
+
+fn twice(n: mut int) {
+  bump(mut n)
+  bump(mut n)
+}
+
+fn swap(a: mut int, b: mut int) {
+  let t = a
+  a = b
+  b = t
+}
+
+fn fill(xs: mut [int], n: int) {
+  for i in 0..n {
+    xs.push(i)
+  }
+}
+
+fn tag(p: mut P, t: str) {
+  p.tags.push(t)
+  p.x += t.len()
+}
+
+fn take(xs: mut [int]) -> int {
+  return xs.pop() ?? -1
+}
+
+fn main(io: Console) {
+  var n = 5
+  bump(mut n)
+  twice(mut n)
+  io.print(str(n))
+  var a = 1
+  var b = 2
+  swap(mut a, mut b)
+  io.print("{a} {b}")
+  var xs: [int] = []
+  fill(mut xs, 3)
+  io.print("{xs.len()} {xs[2]}")
+  var grid = [[9], [8]]
+  fill(mut grid[1], 2)
+  io.print("{grid[0].len()} {grid[1].len()} {grid[1][2]}")
+  var p = P(x: 0, tags: [])
+  tag(mut p, "abc")
+  bump(mut p.x)
+  io.print("{p.x} {p.tags[0]}")
+  let last = take(mut xs)
+  io.print("{last} {xs.len()}")
+}

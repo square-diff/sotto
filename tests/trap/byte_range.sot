@@ -1,0 +1,5 @@
+// trap: byte
+fn main() {
+  var n = 256
+  let _ = byte(n)
+}

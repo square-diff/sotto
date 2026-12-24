@@ -1,0 +1,9 @@
+// Printing needs a Console, and only main can be handed one.
+fn main(io: Console, env: Env) {
+  let args = env.args()
+  var who = "world"
+  if args.len() > 0 {
+    who = args.join(" ")
+  }
+  io.print("Hello, {who}!")
+}

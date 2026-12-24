@@ -1,0 +1,34 @@
+const x = 1
+
+fn f(x: int) -> int {
+  if x > 0 {
+    let x = "inner"
+    let _ = x
+  }
+  return x
+}
+
+fn main(io: Console) {
+  io.print(str(x))
+  let x = 2
+  io.print(str(x))
+  if true {
+    let x = "three"
+    io.print(x)
+    if true {
+      var x = 4
+      x += 1
+      io.print(str(x))
+    }
+    io.print(x)
+  }
+  for x in 7..8 {
+    io.print(str(x))
+  }
+  match some(9) {
+    some(x) => io.print(str(x))
+    none => { }
+  }
+  io.print(str(x))
+  io.print(str(f(10)))
+}

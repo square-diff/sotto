@@ -1,0 +1,21 @@
+const LIMIT = 100
+const NEG = -5
+const RATE = 0.5
+const GREETING = "hi"
+const ON = true
+
+fn main(io: Console) {
+  io.print("{LIMIT + NEG} {RATE} {GREETING} {ON}")
+  var total = 0
+  for i in NEG..0 {
+    total += i
+  }
+  io.print(str(total))
+  io.print(str(later()))
+}
+
+fn later() -> int {
+  return AFTER * 2
+}
+
+const AFTER = 21

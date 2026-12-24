@@ -1,0 +1,4 @@
+// trap: boom
+fn main() {
+  panic("boom")
+}

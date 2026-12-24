@@ -1,0 +1,6 @@
+// error: mut
+fn bump(n: mut int) { n += 1 }
+fn main() {
+  var a = 1
+  bump(a)
+}

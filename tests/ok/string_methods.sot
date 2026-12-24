@@ -1,0 +1,31 @@
+fn show(n: int?) -> str {
+  match n {
+    some(i) => return "some {i}"
+    none => return "none"
+  }
+}
+
+fn main(io: Console) {
+  let t = "  Hello, World  ".trim()
+  io.print("[" + t + "]")
+  io.print(str(t.len()))
+  io.print(show(t.find("o")))
+  io.print(show(t.find("z")))
+  io.print(str(t.contains("World")))
+  io.print(str(t.contains("world")))
+  io.print(str(t.starts_with("Hell")))
+  io.print(str(t.ends_with("ld")))
+  io.print(str(t.ends_with("Hell")))
+  io.print(t.lower())
+  io.print(t.upper())
+  let parts = t.split(", ")
+  io.print("{parts.len()}:{parts[0]}:{parts[1]}")
+  let fields = "a,b,,c".split(",")
+  io.print(str(fields.len()))
+  io.print(fields.join("|"))
+  io.print(t.replace("World", "There"))
+  io.print("[" + "\t\n x \r\n".trim() + "]")
+  let f = parse_float("2.5") ?? 0.0
+  io.print(str(f + 1.0))
+  io.print(str((parse_float("2.5x") ?? -1.0)))
+}

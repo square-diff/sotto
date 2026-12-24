@@ -1,0 +1,20 @@
+struct Point { x: int, y: int }
+struct User {
+  name: str
+  age: int
+  active: bool
+}
+
+fn add(a: Point, b: Point) -> Point {
+  return Point(x: a.x + b.x, y: a.y + b.y)
+}
+
+fn main(io: Console) {
+  var p = Point(y: 2, x: 1)
+  p.x += 10
+  p.y = p.x * 2
+  let q = add(p, Point(x: 1, y: 1))
+  io.print("{p.x},{p.y} {q.x},{q.y}")
+  let u = User(name: "ada", age: 36, active: true)
+  io.print("{u.name} {u.age} {u.active}")
+}

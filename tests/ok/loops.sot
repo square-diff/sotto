@@ -1,0 +1,43 @@
+fn main(io: Console) {
+  var out = ""
+  for i in 0..10 {
+    if i == 2 {
+      continue
+    }
+    if i == 6 {
+      break
+    }
+    out = out + str(i)
+  }
+  io.print(out)
+  var n = 0
+  while n < 100 {
+    n = n * 2 + 1
+  }
+  io.print(str(n))
+  var count = 0
+  for i in 5..5 {
+    count += 1
+  }
+  for i in 5..2 {
+    count += 1
+  }
+  io.print(str(count))
+  for i in 0..3 {
+    var j = 0
+    while true {
+      j += 1
+      if j > i {
+        break
+      }
+    }
+    io.write("{j};")
+  }
+  io.print("")
+  for w in ["a", "b", "c"] {
+    if w == "b" {
+      continue
+    }
+    io.print(w)
+  }
+}

@@ -1,0 +1,6 @@
+// trap: index
+fn main() {
+  let xs = [1, 2]
+  var i = 2
+  let _ = xs[i]
+}

@@ -1,0 +1,4 @@
+// error: f
+fn f() { }
+fn f() { }
+fn main() { }

@@ -1,0 +1,6 @@
+// error: ?
+fn f() -> int! { return ok(1) }
+fn g() {
+  let _ = f()?
+}
+fn main() { }

@@ -1,0 +1,7 @@
+// error: statement
+fn take(a: mut [int]) -> int { return a.len() }
+fn id(n: int) -> int { return n }
+fn main() {
+  var x = [1]
+  let _ = id(take(mut x))
+}

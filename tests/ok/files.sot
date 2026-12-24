@@ -1,0 +1,50 @@
+fn refused(r: str!) -> str {
+  match r {
+    ok(_) => return "allowed"
+    err(_) => return "refused"
+  }
+}
+
+fn refused_write(r: void!) -> str {
+  match r {
+    ok => return "allowed"
+    err(_) => return "refused"
+  }
+}
+
+fn main(io: Console, fs: Files, d: Declassify) -> void! {
+  let box = fs.only(".")?
+  let a = "sotto_ok_files_a.tmp"
+  let b = "sotto_ok_files_b.tmp"
+  box.write(a, "one\n")?
+  box.append(a, "two\n")?
+  box.write(b, "old")?
+  box.write(b, "bee")?
+  let text = box.read(a)?
+  io.print(text.trim().split("\n").join(","))
+  io.print(box.read(b)?)
+  io.print(str(box.exists(a)))
+  var mine = 0
+  for name in box.list(".")? {
+    if name.contains("sotto_ok_files_") {
+      mine += 1
+    }
+  }
+  io.print(str(mine))
+  io.print(d.reveal(box.read_secret(b)?))
+
+  let ro = box.readonly()
+  io.print(ro.read(b)?)
+  io.print(refused_write(ro.write(b, "no")))
+  io.print(refused_write(ro.append(b, "no")))
+  io.print(box.read(b)?)
+
+  io.print(refused(box.read("../anything")))
+  io.print(refused(box.read("/etc/hosts")))
+  io.print(refused(box.read("sotto_ok_files_missing.tmp")))
+
+  box.remove(a)?
+  box.remove(b)?
+  io.print(str(box.exists(a)))
+  return ok()
+}

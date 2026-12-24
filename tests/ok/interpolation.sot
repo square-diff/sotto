@@ -1,0 +1,21 @@
+fn twice(n: int) -> int {
+  return n * 2
+}
+
+fn main(io: Console) {
+  let name = "sotto"
+  let n = 3
+  let xs = [10, 20]
+  io.print("{name} has {n} things")
+  io.print("{n + 1} {twice(n)} {xs[1]} {name.len()}")
+  io.print("{{n}} = {n}")
+  io.print("{{}}")
+  io.print("{1.5} {true} {name}{name}")
+  io.print("a\tb")
+  io.print("line1\nline2")
+  io.print("q\"q\\z\'")
+  io.print("\x41\x42\x7a")
+  let z = "a\0b"
+  io.print("{z.len()} {z[1]}")
+  io.print(str('\n') + " " + str('\'') + " " + str('\\'))
+}

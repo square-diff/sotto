@@ -1,0 +1,3 @@
+// error: map key
+fn f(m: [float: int]) { }
+fn main() { }

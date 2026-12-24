@@ -1,0 +1,23 @@
+struct Box { xs: [int] }
+
+fn main(io: Console) {
+  var a = [5, 3, 9, 1, -2, 3]
+  let orig = a
+  a.sort()
+  for x in a {
+    io.write("{x} ")
+  }
+  io.print("| {orig[0]} {orig[1]}")
+  var s = ["pear", "apple", "Apple", "banana", "app"]
+  s.sort()
+  io.print(s.join(" "))
+  var f = [2.5, -1.0, 10.0]
+  f.sort()
+  io.print("{f[0]} {f[1]} {f[2]}")
+  var b = Box(xs: [2, 1])
+  b.xs.sort()
+  io.print("{b.xs[0]}{b.xs[1]}")
+  var e: [int] = []
+  e.sort()
+  io.print(str(e.len()))
+}

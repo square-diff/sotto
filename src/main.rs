@@ -1,0 +1,336 @@
+mod gen;
+mod syntax;
+
+use gen::{Cap, Module, Output, CAPS};
+use std::collections::HashMap;
+use std::io::Write;
+use std::os::unix::{fs::DirBuilderExt, process::ExitStatusExt};
+use std::path::{Path, PathBuf};
+use std::process::{exit, Command, Stdio};
+use syntax::{Error, Item, Pos};
+
+extern "C" {
+    fn signal(sig: i32, handler: usize) -> usize;
+}
+const SIGINT: i32 = 2;
+const SIG_IGN: usize = 1;
+
+const USAGE: &str = "\
+Sotto 0.1.0
+
+  sotto run file.sot [args]       compile and run
+  sotto build file.sot [-o out]   compile to a program
+  sotto check file.sot            report errors only
+  sotto test file.sot             run the `test` blocks in a file
+  sotto audit file.sot            show what a program can touch, and where
+  sotto emit file.sot             print the generated C
+  sotto guide                     print the whole language on one page
+
+Options, before the file:
+  --allow Console,Files=dir       refuse a program that asks for anything else;
+                                  `Files=dir` confines it to that directory
+  --json                          errors, tests and audits as JSON
+";
+
+const STD: &[(&str, &str)] = &[("std/sha256", include_str!("../std/sha256.sot"))];
+
+#[derive(Default)]
+struct Sources {
+    mods: Vec<Module>,
+    text: Vec<Vec<u8>>,
+    seen: HashMap<PathBuf, usize>,
+}
+
+impl Sources {
+    fn load(&mut self, shown: &Path, builtin: Option<&str>, from: Pos) -> Result<usize, Error> {
+        let err = |e: std::io::Error| Error { pos: from, msg: format!("cannot read `{}`: {}", shown.display(), e) };
+        let key = if builtin.is_some() { shown.to_path_buf() } else { shown.canonicalize().map_err(err)? };
+        if let Some(i) = self.seen.get(&key) {
+            return Ok(*i);
+        }
+        let text = match builtin {
+            Some(t) => t.as_bytes().to_vec(),
+            None => std::fs::read(&key).map_err(err)?,
+        };
+        let i = self.mods.len();
+        self.seen.insert(key, i);
+        self.mods.push(Module { file: shown.display().to_string(), items: vec![], uses: HashMap::new() });
+        self.text.push(text);
+        let items = syntax::parse(&self.text[i], i)?;
+        for (pos, item) in &items {
+            if let Item::Use { path, alias } = item {
+                let m = if path.starts_with("std/") {
+                    match STD.iter().find(|s| s.0 == path) {
+                        Some(s) => self.load(Path::new(path), Some(s.1), *pos)?,
+                        None => {
+                            let all: Vec<_> = STD.iter().map(|s| s.0).collect();
+                            return syntax::fail(*pos, format!("no module `{}`; there is {}", path, all.join(", ")));
+                        }
+                    }
+                } else if builtin.is_some() || Path::new(path).is_absolute() {
+                    return syntax::fail(*pos, "a module path must be relative to this file");
+                } else {
+                    self.load(&shown.parent().unwrap().join(path), None, *pos)?
+                };
+                if self.mods[i].uses.insert(alias.clone(), m).is_some() {
+                    return syntax::fail(*pos, format!("`{}` is already defined in this module", alias));
+                }
+            }
+        }
+        self.mods[i].items = items;
+        Ok(i)
+    }
+}
+
+fn json(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' | '\\' => out.extend(['\\', c]),
+            c if (c as u32) < 32 || c as u32 == 127 => out += &format!("\\u{:04x}", c as u32),
+            c => out.push(c),
+        }
+    }
+    out + "\""
+}
+
+fn die(msg: impl std::fmt::Display) -> ! {
+    eprintln!("error: {}", msg);
+    exit(1)
+}
+
+fn show_errors(src: &Sources, file: &str, errors: &[Error], as_json: bool) -> ! {
+    let mut rows = vec![];
+    for e in errors {
+        let name = src.mods.get(e.pos.file).map_or(file, |m| &m.file);
+        if as_json {
+            rows.push(format!(
+                "{{\"file\":{},\"line\":{},\"col\":{},\"message\":{}}}",
+                json(name), e.pos.line, e.pos.col, json(&e.msg)
+            ));
+            continue;
+        }
+        eprintln!("{}:{}:{}: error: {}", name, e.pos.line, e.pos.col, e.msg);
+        let line = src.text.get(e.pos.file).and_then(|t| t.split(|b| *b == b'\n').nth(e.pos.line as usize - 1));
+        if let Some(line) = line.filter(|l| !l.iter().all(u8::is_ascii_whitespace)) {
+            let line = String::from_utf8_lossy(line).replace('\t', " ");
+            eprintln!("  {}\n  {:>w$}", line, "^", w = e.pos.col as usize);
+        }
+    }
+    if as_json {
+        println!("{{\"ok\":false,\"errors\":[{}]}}", rows.join(","));
+    }
+    exit(1)
+}
+
+fn cc(c: &str, out: &Path) {
+    let mut cmd = Command::new("cc");
+    cmd.args(["-std=gnu11", "-O2", "-w", "-fno-strict-aliasing", "-ffp-contract=off", "-fstack-protector-strong"]);
+    if cfg!(target_os = "macos") {
+        cmd.arg("-fbracket-depth=4096");
+    }
+    cmd.args(["-x", "c", "-", "-o"]).arg(out).arg("-lm").stdin(Stdio::piped());
+    let mut child = cmd.spawn().unwrap_or_else(|e| die(format!("cannot run the C compiler `cc`: {}", e)));
+    // A failed write means cc stopped early; its exit status tells the rest.
+    let _ = child.stdin.take().unwrap().write_all(c.as_bytes());
+    match child.wait() {
+        Ok(s) if s.success() => {}
+        _ => die("the C compiler failed; this is a bug in sotto"),
+    }
+}
+
+/// A private directory for a program that is about to run.
+fn temp_dir() -> PathBuf {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!("sotto-{}-{}", std::process::id(), nanos));
+    if let Err(e) = std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+        die(format!("cannot create {}: {}", dir.display(), e));
+    }
+    dir
+}
+
+struct Options {
+    json: bool,
+    /// Allowed capabilities, and a directory for `Files`.
+    allow: Option<(Vec<Cap>, Option<String>)>,
+}
+
+fn parse_allow(list: &str) -> (Vec<Cap>, Option<String>) {
+    let (mut caps, mut dir) = (vec![], None);
+    for part in list.split(',').filter(|p| !p.is_empty()) {
+        let (name, d) = match part.split_once('=') {
+            Some((n, d)) => (n, Some(d)),
+            None => (part, None),
+        };
+        let cap = match CAPS.iter().find(|c| format!("{:?}", c) == name) {
+            Some(c) => *c,
+            None => die(format!("--allow: no capability `{}`; there is {:?}", name, CAPS)),
+        };
+        if let Some(d) = d {
+            if cap != Cap::Files {
+                die("--allow: only `Files` takes a directory");
+            }
+            match std::fs::canonicalize(d) {
+                Ok(p) if p.is_dir() => dir = Some(p.into_os_string().into_string().unwrap_or_else(|_| die("--allow: directory name is not UTF-8"))),
+                _ => die(format!("--allow: `{}` is not a directory", d)),
+            }
+        }
+        caps.push(cap);
+    }
+    (caps, dir)
+}
+
+fn compile(file: &str, testing: bool, opt: &Options) -> (Sources, Output) {
+    let mut src = Sources::default();
+    if let Err(e) = src.load(Path::new(file), None, Pos { file: usize::MAX, line: 1, col: 1 }) {
+        show_errors(&src, file, &[e], opt.json);
+    }
+    let dir = opt.allow.as_ref().and_then(|a| a.1.as_deref());
+    match gen::generate(&src.mods, testing, dir) {
+        Ok(out) => {
+            if let Some((allowed, _)) = &opt.allow {
+                let over: Vec<_> = out.caps.iter().filter(|c| !allowed.contains(c)).map(|c| format!("`{:?}`", c)).collect();
+                if !over.is_empty() {
+                    let msg = format!("`main` asks for {}, which --allow does not include", over.join(", "));
+                    show_errors(&src, file, &[Error { pos: Pos { file: 0, line: 1, col: 1 }, msg }], opt.json);
+                }
+            }
+            (src, out)
+        }
+        Err(errors) => show_errors(&src, file, &errors, opt.json),
+    }
+}
+
+fn run(file: &str, args: &[String], opt: &Options) {
+    let (_, out) = compile(file, false, opt);
+    let dir = temp_dir();
+    let exe = dir.join("program");
+    cc(&out.c, &exe);
+    let child = Command::new(&exe).args(args).spawn();
+    // Ctrl-C is for the program; this process stays to clean up after it.
+    unsafe { signal(SIGINT, SIG_IGN) };
+    let status = child.and_then(|mut c| c.wait());
+    let _ = std::fs::remove_dir_all(&dir);
+    match status {
+        Ok(s) => exit(s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0))),
+        Err(e) => die(e),
+    }
+}
+
+fn test(file: &str, opt: &Options) {
+    let (_, out) = compile(file, true, opt);
+    let dir = temp_dir();
+    let exe = dir.join("program");
+    cc(&out.c, &exe);
+    let (mut rows, mut failed) = (vec![], 0);
+    for (i, name) in out.tests.iter().enumerate() {
+        // One process each, so a trap ends only its own test.
+        let r = match Command::new(&exe).arg(i.to_string()).stdin(Stdio::null()).output() {
+            Ok(r) => r,
+            Err(e) => die(e),
+        };
+        let (ok, why) = (r.status.success(), String::from_utf8_lossy(&r.stderr).trim().to_string());
+        failed += !ok as u32;
+        if opt.json {
+            rows.push(format!("{{\"name\":{},\"ok\":{},\"output\":{}}}", json(name), ok, json(&why)));
+        } else {
+            println!("{} {}{}", if ok { "ok  " } else { "FAIL" }, name, if ok { String::new() } else { format!("\n     {}", why) });
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    if opt.json {
+        println!("{{\"ok\":{},\"tests\":[{}]}}", failed == 0, rows.join(","));
+    } else {
+        println!("{} passed, {} failed", out.tests.len() as u32 - failed, failed);
+    }
+    exit((failed > 0) as i32)
+}
+
+fn audit(file: &str, opt: &Options) {
+    let (src, out) = compile(file, false, opt);
+    let caps: Vec<_> = out.caps.iter().map(|c| format!("{:?}", c)).collect();
+    if opt.json {
+        let caps: Vec<_> = caps.iter().map(|c| json(c)).collect();
+        let uses: Vec<_> = out.uses.iter().map(|(p, what)| {
+            format!("{{\"file\":{},\"line\":{},\"col\":{},\"call\":{}}}", json(&src.mods[p.file].file), p.line, p.col, json(what))
+        }).collect();
+        println!("{{\"ok\":true,\"capabilities\":[{}],\"uses\":[{}]}}", caps.join(","), uses.join(","));
+        return;
+    }
+    println!("capabilities: {}", if caps.is_empty() { "none".into() } else { caps.join(", ") });
+    for (p, what) in &out.uses {
+        println!("  {:<22} {}:{}:{}", what, src.mods[p.file].file, p.line, p.col);
+    }
+}
+
+fn cli() {
+    let mut args: Vec<String> = vec![];
+    for a in std::env::args_os().skip(1) {
+        args.push(a.into_string().unwrap_or_else(|_| die("arguments must be UTF-8")));
+    }
+    let cmd = if args.is_empty() { String::new() } else { args.remove(0) };
+    let mut opt = Options { json: false, allow: None };
+    let mut out = None;
+    while args.first().map_or(false, |a| a.starts_with('-')) {
+        let flag = args.remove(0);
+        let mut value = || if args.is_empty() { die(format!("{} needs a value", flag)) } else { args.remove(0) };
+        match &flag[..] {
+            "--json" => opt.json = true,
+            "--allow" => opt.allow = Some(parse_allow(&value())),
+            "-o" if cmd == "build" => out = Some(value()),
+            _ => die(format!("unknown option `{}`; options go before the file\n\n{}", flag, USAGE)),
+        }
+    }
+    match &cmd[..] {
+        "guide" => return print!("{}", include_str!("../docs/guide.md")),
+        "" | "help" | "--help" | "-h" => return print!("{}", USAGE),
+        "version" | "--version" | "-V" => return println!("sotto {}", env!("CARGO_PKG_VERSION")),
+        "run" | "build" | "check" | "test" | "audit" | "emit" => {}
+        _ => die(format!("unknown command `{}`\n\n{}", cmd, USAGE)),
+    }
+    if args.is_empty() {
+        die(format!("`sotto {}` needs a file", cmd));
+    }
+    let file = args.remove(0);
+    if cmd == "build" && args.first().map_or(false, |a| a == "-o") && args.len() == 2 {
+        out = args.pop();
+        args.clear();
+    }
+    if cmd != "run" && !args.is_empty() {
+        die(format!("unexpected argument `{}`", args[0]));
+    }
+    match &cmd[..] {
+        "run" => run(&file, &args, &opt),
+        "test" => test(&file, &opt),
+        "audit" => audit(&file, &opt),
+        "emit" => print!("{}", compile(&file, false, &opt).1.c),
+        "check" => {
+            // A module without `main` is checked the way its tests would be.
+            let has_main = std::fs::read(&file).ok().and_then(|t| syntax::parse(&t, 0).ok()).map_or(true, |items| {
+                items.iter().any(|(_, i)| matches!(i, Item::Fn { name, is_test: false, .. } if name == "main"))
+            });
+            compile(&file, !has_main, &opt);
+            if opt.json {
+                println!("{{\"ok\":true,\"errors\":[]}}");
+            }
+        }
+        _ => {
+            let out = PathBuf::from(out.unwrap_or_else(|| match Path::new(&file).file_stem() {
+                Some(s) => s.to_string_lossy().into_owned(),
+                None => die("cannot tell what to call the program; use -o"),
+            }));
+            if out.extension().map_or(false, |e| e == "sot") || out == Path::new(&file) {
+                die(format!("refusing to write a program over `{}`", out.display()));
+            }
+            cc(&compile(&file, false, &opt).1.c, &out);
+        }
+    }
+}
+
+fn main() {
+    // The compiler recurses over the syntax tree, so give it a deep stack.
+    let t = std::thread::Builder::new().stack_size(1 << 30).spawn(cli).unwrap();
+    if t.join().is_err() {
+        exit(70);
+    }
+}
