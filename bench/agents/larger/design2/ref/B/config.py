@@ -1,0 +1,102 @@
+"""Loading and validating the configuration file."""
+
+import json
+
+from errors import config_error
+from util import is_int
+
+DEFAULT_PATH = "ordq.json"
+MAX_ORDER_LIMIT = 100000000000000000
+
+KNOWN_KEYS = [
+    "api_url", "state_dir", "max_attempts", "retry_wait_ms", "timeout_ms",
+    "max_order_cents", "currencies",
+]
+
+
+class Config:
+    def __init__(self):
+        self.api_url = ""
+        self.state_dir = "state"
+        self.max_attempts = 3
+        self.retry_wait_ms = 500
+        self.timeout_ms = 5000
+        self.max_order_cents = 100000000
+        self.currencies = ["EUR"]
+
+
+def _text(data, key, default):
+    if key not in data:
+        return default
+    value = data[key]
+    if not isinstance(value, str) or value == "":
+        raise config_error(key + " must be a non-empty string")
+    return value
+
+
+def _number(data, key, default, low, high):
+    if key not in data:
+        return default
+    value = data[key]
+    if not is_int(value) or value < low or value > high:
+        raise config_error(key + " must be from " + str(low) + " to " + str(high))
+    return value
+
+
+def valid_currency_code(code):
+    if not isinstance(code, str) or len(code) != 3:
+        return False
+    for char in code:
+        if char < "A" or char > "Z":
+            return False
+    return True
+
+
+def _currencies(data, default):
+    if "currencies" not in data:
+        return default
+    value = data["currencies"]
+    if not isinstance(value, list) or len(value) == 0:
+        raise config_error("currencies must be a non-empty list")
+    result = []
+    for code in value:
+        if not valid_currency_code(code):
+            raise config_error("currency codes are three capital letters")
+        if code in result:
+            raise config_error("currency " + code + " is listed twice")
+        result.append(code)
+    return result
+
+
+def parse(data):
+    """Build a Config from the decoded JSON value of the config file."""
+    if not isinstance(data, dict):
+        raise config_error("the file must contain a JSON object")
+    for key in sorted(data):
+        if key not in KNOWN_KEYS:
+            raise config_error("unknown key " + key)
+    config = Config()
+    config.api_url = _text(data, "api_url", "")
+    if config.api_url == "":
+        raise config_error("api_url is required")
+    config.state_dir = _text(data, "state_dir", config.state_dir)
+    config.max_attempts = _number(data, "max_attempts", config.max_attempts, 1, 10)
+    config.retry_wait_ms = _number(data, "retry_wait_ms", config.retry_wait_ms, 0, 60000)
+    config.timeout_ms = _number(data, "timeout_ms", config.timeout_ms, 100, 60000)
+    limit = _number(data, "max_order_cents", config.max_order_cents, 1, MAX_ORDER_LIMIT)
+    config.max_order_cents = limit
+    config.currencies = _currencies(data, config.currencies)
+    return config
+
+
+def load(path):
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError:
+        raise config_error("cannot read " + path)
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise config_error(path + " is not valid JSON")
+    return parse(data)

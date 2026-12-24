@@ -1,0 +1,1 @@
+Python 3.9 with its standard library and `requests` 2.30. The program is in `project/`, its start file is `ordq.py`. `./go check` compiles all files, `./go test` runs the unit tests (`test_*.py` in `project/tests`), `./go run ARGS...` runs the program in the current directory.

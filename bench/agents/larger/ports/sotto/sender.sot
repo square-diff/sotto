@@ -1,0 +1,119 @@
+// The two commands that talk to the API: send and check.
+
+use "client.sot" as client
+use "config.sot" as config
+use "errors.sot" as errors
+use "model.sot" as model
+use "store.sot" as store
+use "util.sot" as util
+
+fn wait(clock: Clock, config: config.Config, attempts_made: int) {
+  clock.sleep(config.retry_wait_ms * attempts_made)
+}
+
+fn submit_with_retry(
+  io: Console, clock: Clock, config: config.Config, api: client.Api, order: mut model.Order,
+) -> client.SubmitReply {
+  let body = model.api_body(order)
+  let key = model.idempotency_key(order)
+  var tries = 0
+  while true {
+    tries += 1
+    order.attempts += 1
+    let reply = client.submit(api, body, key)
+    match reply {
+      Transient(detail) => util.warn(io, "{order.id}: attempt {tries} failed: {detail}")
+      _ => return reply
+    }
+    if tries >= config.max_attempts { return reply }
+    wait(clock, config, tries)
+  }
+}
+
+fn send(
+  io: Console, clock: Clock, config: config.Config, dir: store.Store, orders: [model.Order], api: client.Api,
+) -> int! {
+  var sent = 0
+  var rejected = 0
+  var failed = 0
+  for pending in orders {
+    if pending.state != model.State.Pending { continue }
+    var order = pending
+    match submit_with_retry(io, clock, config, api, mut order) {
+      Auth => {
+        store.save_order(dir, order)?
+        return err(errors.auth_error("the API refused the key"))
+      }
+      Accepted(remote_id) => {
+        order.remote_id = remote_id
+        store.transition(dir, mut order, model.State.Sent)?
+        sent += 1
+      }
+      Rejected(reason) => {
+        order.reason = reason
+        store.transition(dir, mut order, model.State.Rejected)?
+        rejected += 1
+      }
+      Transient(_) => {
+        store.transition(dir, mut order, model.State.Failed)?
+        failed += 1
+      }
+    }
+    util.say(io, "{order.id} {model.state_name(order.state)}")
+  }
+  util.say(io, "sent={sent} rejected={rejected} failed={failed}")
+  return ok(if failed > 0 { errors.EXIT_PARTIAL } else { errors.EXIT_OK })
+}
+
+fn status_with_retry(
+  io: Console, clock: Clock, config: config.Config, api: client.Api, order: model.Order,
+) -> client.StatusReply {
+  var tries = 0
+  while true {
+    tries += 1
+    let reply = client.fetch_status(api, order.remote_id)
+    match reply {
+      Transient(detail) => util.warn(io, "{order.id}: attempt {tries} failed: {detail}")
+      _ => return reply
+    }
+    if tries >= config.max_attempts { return reply }
+    wait(clock, config, tries)
+  }
+}
+
+fn check(
+  io: Console, clock: Clock, config: config.Config, dir: store.Store, orders: [model.Order], api: client.Api,
+) -> int! {
+  var confirmed = 0
+  var rejected = 0
+  var waiting = 0
+  var errored = 0
+  for sent in orders {
+    if sent.state != model.State.Sent { continue }
+    var order = sent
+    match status_with_retry(io, clock, config, api, order) {
+      Auth => return err(errors.auth_error("the API refused the key"))
+      Transient(_) => {
+        errored += 1
+        util.say(io, "{order.id} error")
+      }
+      Confirmed => {
+        store.transition(dir, mut order, model.State.Confirmed)?
+        confirmed += 1
+        util.say(io, "{order.id} confirmed")
+      }
+      Rejected(reason) => {
+        order.reason = reason
+        store.transition(dir, mut order, model.State.Rejected)?
+        rejected += 1
+        util.say(io, "{order.id} rejected")
+      }
+      Processing => {
+        waiting += 1
+        util.say(io, "{order.id} waiting")
+      }
+    }
+  }
+  util.say(io, "confirmed={confirmed} rejected={rejected} waiting={waiting} errors={errored}")
+  return ok(if errored > 0 { errors.EXIT_PARTIAL } else { errors.EXIT_OK })
+}

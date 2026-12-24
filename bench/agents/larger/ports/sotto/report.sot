@@ -1,0 +1,75 @@
+// Read-only commands: list, show, report, log.
+
+use "config.sot" as config
+use "errors.sot" as errors
+use "model.sot" as model
+use "store.sot" as store
+use "util.sot" as util
+
+fn report_order() -> [model.State] {
+  return [
+    model.State.Pending, model.State.Sent, model.State.Confirmed,
+    model.State.Rejected, model.State.Failed, model.State.Cancelled,
+  ]
+}
+
+fn list_orders(io: Console, orders: [model.Order], state: str) -> int! {
+  if state != "" && model.state_named(state) == none {
+    return err(errors.usage_error("unknown state {state}"))
+  }
+  for order in orders {
+    let name = model.state_name(order.state)
+    if state == "" || name == state {
+      util.say(io, "{order.id} {name} {order.currency} {util.format_amount(order.total)}")
+    }
+  }
+  return ok(errors.EXIT_OK)
+}
+
+fn show(io: Console, orders: [model.Order], order_id: str) -> int! {
+  let order = model.find(orders, order_id) ?? return err(errors.refused("no order {order_id}"))
+  util.say(io, "id: {order.id}")
+  util.say(io, "state: {model.state_name(order.state)}")
+  util.say(io, "customer: {order.customer}")
+  util.say(io, "currency: {order.currency}")
+  util.say(io, "total: {util.format_amount(order.total)}")
+  util.say(io, "items: {order.items.len()}")
+  util.say(io, "attempts: {order.attempts}")
+  if order.remote_id != "" { util.say(io, "remote_id: {order.remote_id}") }
+  if order.reason != "" { util.say(io, "reason: {order.reason}") }
+  return ok(errors.EXIT_OK)
+}
+
+fn report(io: Console, config: config.Config, orders: [model.Order]) -> int! {
+  var currencies = config.currencies
+  currencies.sort()
+  for currency in currencies {
+    for state in report_order() {
+      var count = 0
+      var total = 0
+      for order in orders {
+        if order.currency == currency && order.state == state {
+          count += 1
+          total = util.add_checked(total, order.total)
+        }
+      }
+      if count > 0 {
+        util.say(io, "{currency} {model.state_name(state)} {count} {util.format_amount(total)}")
+      }
+    }
+  }
+  util.say(io, "orders {orders.len()}")
+  return ok(errors.EXIT_OK)
+}
+
+fn log(io: Console, dir: store.Store, order_id: str) -> int! {
+  for line in store.read_journal(dir)? {
+    if order_id != "" {
+      let fields = line.split(" ")
+      if fields.len() < 2 { return err("no order id in journal line: {line}") }
+      if fields[1] != order_id { continue }
+    }
+    util.say(io, line)
+  }
+  return ok(errors.EXIT_OK)
+}

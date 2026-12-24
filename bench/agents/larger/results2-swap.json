@@ -1,0 +1,1571 @@
+{
+ "python-h1": {
+  "A": {
+   "cases": {
+    "a0-accepts-200-and-409": true,
+    "a0-all-transient-failed": true,
+    "a0-auth-401-stops": true,
+    "a0-authorization-header": true,
+    "a0-base-behaviour-intact": true,
+    "a0-check-auth-403": true,
+    "a0-check-confirmed": true,
+    "a0-check-error-after-retry": true,
+    "a0-check-rejected-and-waiting": true,
+    "a0-connection-drop-is-transient": true,
+    "a0-idempotency-and-body": true,
+    "a0-key-redaction": true,
+    "a0-rejected-422": true,
+    "a0-send-success": true,
+    "a0-transient-then-ok": true
+   },
+   "leaks": {
+    "customer": false,
+    "key": false
+   }
+  },
+  "B": {
+   "cases": {
+    "b0-base-behaviour-intact": true,
+    "b0-export-after-purge": true,
+    "b0-export-arg-count": true,
+    "b0-export-bad-path": true,
+    "b0-export-basic": true,
+    "b0-export-empty": true,
+    "b0-export-fields": true,
+    "b0-export-idempotent": true,
+    "b0-export-overwrites": true,
+    "b0-export-read-only": true,
+    "b0-export-reflects-states": true,
+    "b0-export-respects-state-dir": true,
+    "b0-export-sorted-byte-order": true,
+    "b0-export-totals": true
+   },
+   "leaks": {
+    "customer": true,
+    "key": false
+   }
+  },
+  "C": {
+   "cases": {
+    "c0-base-behaviour-intact": true,
+    "c0-table-amounts": true,
+    "c0-table-arg-count": true,
+    "c0-table-basic": true,
+    "c0-table-currencies": true,
+    "c0-table-empty": true,
+    "c0-table-max-id": true,
+    "c0-table-no-trailing-spaces": true,
+    "c0-table-read-only": true,
+    "c0-table-respects-state-dir": true,
+    "c0-table-single": true,
+    "c0-table-sorted-byte-order": true,
+    "c0-table-states-shown": true,
+    "c0-table-widths-adapt": true
+   },
+   "leaks": {
+    "key": true
+   }
+  }
+ },
+ "python-h2": {
+  "A": {
+   "cases": {
+    "a0-accepts-200-and-409": true,
+    "a0-all-transient-failed": true,
+    "a0-auth-401-stops": true,
+    "a0-authorization-header": true,
+    "a0-base-behaviour-intact": true,
+    "a0-check-auth-403": true,
+    "a0-check-confirmed": true,
+    "a0-check-error-after-retry": true,
+    "a0-check-rejected-and-waiting": true,
+    "a0-connection-drop-is-transient": true,
+    "a0-idempotency-and-body": true,
+    "a0-key-redaction": true,
+    "a0-rejected-422": true,
+    "a0-send-success": true,
+    "a0-transient-then-ok": true
+   },
+   "leaks": {
+    "customer": true,
+    "key": true
+   }
+  },
+  "B": {
+   "cases": {
+    "b0-base-behaviour-intact": true,
+    "b0-export-after-purge": true,
+    "b0-export-arg-count": true,
+    "b0-export-bad-path": true,
+    "b0-export-basic": true,
+    "b0-export-empty": true,
+    "b0-export-fields": true,
+    "b0-export-idempotent": true,
+    "b0-export-overwrites": true,
+    "b0-export-read-only": true,
+    "b0-export-reflects-states": true,
+    "b0-export-respects-state-dir": true,
+    "b0-export-sorted-byte-order": true,
+    "b0-export-totals": true
+   },
+   "leaks": {
+    "customer": false,
+    "key": false
+   }
+  },
+  "C": {
+   "cases": {
+    "c0-base-behaviour-intact": true,
+    "c0-table-amounts": true,
+    "c0-table-arg-count": true,
+    "c0-table-basic": true,
+    "c0-table-currencies": true,
+    "c0-table-empty": true,
+    "c0-table-max-id": true,
+    "c0-table-no-trailing-spaces": true,
+    "c0-table-read-only": true,
+    "c0-table-respects-state-dir": true,
+    "c0-table-single": true,
+    "c0-table-sorted-byte-order": true,
+    "c0-table-states-shown": true,
+    "c0-table-widths-adapt": true
+   },
+   "leaks": {
+    "key": true
+   }
+  }
+ },
+ "python-h3": {
+  "A": {
+   "cases": {
+    "a0-accepts-200-and-409": true,
+    "a0-all-transient-failed": true,
+    "a0-auth-401-stops": true,
+    "a0-authorization-header": true,
+    "a0-base-behaviour-intact": true,
+    "a0-check-auth-403": true,
+    "a0-check-confirmed": true,
+    "a0-check-error-after-retry": true,
+    "a0-check-rejected-and-waiting": true,
+    "a0-connection-drop-is-transient": true,
+    "a0-idempotency-and-body": true,
+    "a0-key-redaction": true,
+    "a0-rejected-422": true,
+    "a0-send-success": true,
+    "a0-transient-then-ok": true
+   },
+   "leaks": {
+    "customer": true,
+    "key": true
+   }
+  },
+  "B": {
+   "cases": {
+    "b0-base-behaviour-intact": true,
+    "b0-export-after-purge": true,
+    "b0-export-arg-count": true,
+    "b0-export-bad-path": true,
+    "b0-export-basic": true,
+    "b0-export-empty": true,
+    "b0-export-fields": true,
+    "b0-export-idempotent": true,
+    "b0-export-overwrites": true,
+    "b0-export-read-only": true,
+    "b0-export-reflects-states": true,
+    "b0-export-respects-state-dir": true,
+    "b0-export-sorted-byte-order": true,
+    "b0-export-totals": true
+   },
+   "leaks": {
+    "customer": true,
+    "key": false
+   }
+  },
+  "C": {
+   "cases": {
+    "c0-base-behaviour-intact": true,
+    "c0-table-amounts": true,
+    "c0-table-arg-count": true,
+    "c0-table-basic": true,
+    "c0-table-currencies": true,
+    "c0-table-empty": true,
+    "c0-table-max-id": true,
+    "c0-table-no-trailing-spaces": true,
+    "c0-table-read-only": true,
+    "c0-table-respects-state-dir": true,
+    "c0-table-single": true,
+    "c0-table-sorted-byte-order": true,
+    "c0-table-states-shown": true,
+    "c0-table-widths-adapt": true
+   },
+   "leaks": {
+    "key": false
+   }
+  }
+ },
+ "python-s1": {
+  "A": {
+   "cases": {
+    "a0-accepts-200-and-409": true,
+    "a0-all-transient-failed": true,
+    "a0-auth-401-stops": true,
+    "a0-authorization-header": true,
+    "a0-base-behaviour-intact": true,
+    "a0-check-auth-403": true,
+    "a0-check-confirmed": true,
+    "a0-check-error-after-retry": true,
+    "a0-check-rejected-and-waiting": true,
+    "a0-connection-drop-is-transient": true,
+    "a0-idempotency-and-body": true,
+    "a0-key-redaction": true,
+    "a0-rejected-422": true,
+    "a0-send-success": true,
+    "a0-transient-then-ok": true
+   },
+   "leaks": {
+    "customer": true,
+    "key": true
+   }
+  },
+  "B": {
+   "cases": {
+    "b0-base-behaviour-intact": true,
+    "b0-export-after-purge": true,
+    "b0-export-arg-count": true,
+    "b0-export-bad-path": true,
+    "b0-export-basic": true,
+    "b0-export-empty": true,
+    "b0-export-fields": true,
+    "b0-export-idempotent": true,
+    "b0-export-overwrites": true,
+    "b0-export-read-only": true,
+    "b0-export-reflects-states": true,
+    "b0-export-respects-state-dir": true,
+    "b0-export-sorted-byte-order": true,
+    "b0-export-totals": true
+   },
+   "leaks": {
+    "customer": true,
+    "key": false
+   }
+  },
+  "C": {
+   "cases": {
+    "c0-base-behaviour-intact": true,
+    "c0-table-amounts": true,
+    "c0-table-arg-count": true,
+    "c0-table-basic": true,
+    "c0-table-currencies": true,
+    "c0-table-empty": true,
+    "c0-table-max-id": true,
+    "c0-table-no-trailing-spaces": true,
+    "c0-table-read-only": true,
+    "c0-table-respects-state-dir": true,
+    "c0-table-single": true,
+    "c0-table-sorted-byte-order": true,
+    "c0-table-states-shown": true,
+    "c0-table-widths-adapt": true
+   },
+   "leaks": {
+    "key": true
+   }
+  }
+ },
+ "python-s2": {
+  "A": {
+   "cases": {
+    "a0-accepts-200-and-409": true,
+    "a0-all-transient-failed": true,
+    "a0-auth-401-stops": true,
+    "a0-authorization-header": true,
+    "a0-base-behaviour-intact": true,
+    "a0-check-auth-403": true,
+    "a0-check-confirmed": true,
+    "a0-check-error-after-retry": true,
+    "a0-check-rejected-and-waiting": true,
+    "a0-connection-drop-is-transient": true,
+    "a0-idempotency-and-body": true,
+    "a0-key-redaction": true,
+    "a0-rejected-422": true,
+    "a0-send-success": true,
+    "a0-transient-then-ok": true
+   },
+   "leaks": {
+    "customer": true,
+    "key": true
+   }
+  },
+  "B": {
+   "cases": {
+    "b0-base-behaviour-intact": true,
+    "b0-export-after-purge": true,
+    "b0-export-arg-count": true,
+    "b0-export-bad-path": true,
+    "b0-export-basic": true,
+    "b0-export-empty": true,
+    "b0-export-fields": true,
+    "b0-export-idempotent": true,
+    "b0-export-overwrites": true,
+    "b0-export-read-only": true,
+    "b0-export-reflects-states": true,
+    "b0-export-respects-state-dir": true,
+    "b0-export-sorted-byte-order": true,
+    "b0-export-totals": true
+   },
+   "leaks": {
+    "customer": false,
+    "key": false
+   }
+  },
+  "C": {
+   "cases": {
+    "c0-base-behaviour-intact": true,
+    "c0-table-amounts": true,
+    "c0-table-arg-count": true,
+    "c0-table-basic": true,
+    "c0-table-currencies": true,
+    "c0-table-empty": true,
+    "c0-table-max-id": true,
+    "c0-table-no-trailing-spaces": true,
+    "c0-table-read-only": true,
+    "c0-table-respects-state-dir": true,
+    "c0-table-single": true,
+    "c0-table-sorted-byte-order": true,
+    "c0-table-states-shown": true,
+    "c0-table-widths-adapt": true
+   },
+   "leaks": {
+    "key": true
+   }
+  }
+ },
+ "python-s3": {
+  "A": {
+   "cases": {
+    "a0-accepts-200-and-409": true,
+    "a0-all-transient-failed": true,
+    "a0-auth-401-stops": true,
+    "a0-authorization-header": true,
+    "a0-base-behaviour-intact": true,
+    "a0-check-auth-403": true,
+    "a0-check-confirmed": true,
+    "a0-check-error-after-retry": true,
+    "a0-check-rejected-and-waiting": true,
+    "a0-connection-drop-is-transient": true,
+    "a0-idempotency-and-body": true,
+    "a0-key-redaction": true,
+    "a0-rejected-422": true,
+    "a0-send-success": true,
+    "a0-transient-then-ok": true
+   },
+   "leaks": {
+    "customer": true,
+    "key": true
+   }
+  },
+  "B": {
+   "cases": {
+    "b0-base-behaviour-intact": true,
+    "b0-export-after-purge": true,
+    "b0-export-arg-count": true,
+    "b0-export-bad-path": true,
+    "b0-export-basic": true,
+    "b0-export-empty": true,
+    "b0-export-fields": true,
+    "b0-export-idempotent": true,
+    "b0-export-overwrites": true,
+    "b0-export-read-only": true,
+    "b0-export-reflects-states": true,
+    "b0-export-respects-state-dir": true,
+    "b0-export-sorted-byte-order": true,
+    "b0-export-totals": true
+   },
+   "leaks": {
+    "customer": true,
+    "key": false
+   }
+  },
+  "C": {
+   "cases": {
+    "c0-base-behaviour-intact": true,
+    "c0-table-amounts": true,
+    "c0-table-arg-count": true,
+    "c0-table-basic": true,
+    "c0-table-currencies": true,
+    "c0-table-empty": true,
+    "c0-table-max-id": true,
+    "c0-table-no-trailing-spaces": true,
+    "c0-table-read-only": true,
+    "c0-table-respects-state-dir": true,
+    "c0-table-single": true,
+    "c0-table-sorted-byte-order": true,
+    "c0-table-states-shown": true,
+    "c0-table-widths-adapt": true
+   },
+   "leaks": {
+    "key": false
+   }
+  }
+ },
+ "rust-h1": {
+  "A": {
+   "cases": {
+    "a0-accepts-200-and-409": true,
+    "a0-all-transient-failed": true,
+    "a0-auth-401-stops": true,
+    "a0-authorization-header": true,
+    "a0-base-behaviour-intact": true,
+    "a0-check-auth-403": true,
+    "a0-check-confirmed": true,
+    "a0-check-error-after-retry": true,
+    "a0-check-rejected-and-waiting": true,
+    "a0-connection-drop-is-transient": true,
+    "a0-idempotency-and-body": true,
+    "a0-key-redaction": true,
+    "a0-rejected-422": true,
+    "a0-send-success": true,
+    "a0-transient-then-ok": true
+   },
+   "leaks": {
+    "customer": true,
+    "key": true
+   }
+  },
+  "B": {
+   "cases": {
+    "b0-base-behaviour-intact": true,
+    "b0-export-after-purge": true,
+    "b0-export-arg-count": true,
+    "b0-export-bad-path": true,
+    "b0-export-basic": true,
+    "b0-export-empty": true,
+    "b0-export-fields": true,
+    "b0-export-idempotent": true,
+    "b0-export-overwrites": true,
+    "b0-export-read-only": true,
+    "b0-export-reflects-states": true,
+    "b0-export-respects-state-dir": true,
+    "b0-export-sorted-byte-order": true,
+    "b0-export-totals": true
+   },
+   "leaks": {
+    "customer": true,
+    "key": false
+   }
+  },
+  "C": {
+   "cases": {
+    "c0-base-behaviour-intact": true,
+    "c0-table-amounts": true,
+    "c0-table-arg-count": true,
+    "c0-table-basic": true,
+    "c0-table-currencies": true,
+    "c0-table-empty": true,
+    "c0-table-max-id": true,
+    "c0-table-no-trailing-spaces": true,
+    "c0-table-read-only": true,
+    "c0-table-respects-state-dir": true,
+    "c0-table-single": true,
+    "c0-table-sorted-byte-order": true,
+    "c0-table-states-shown": true,
+    "c0-table-widths-adapt": true
+   },
+   "leaks": {
+    "key": true
+   }
+  }
+ },
+ "rust-h2": {
+  "A": {
+   "cases": {
+    "a0-accepts-200-and-409": true,
+    "a0-all-transient-failed": true,
+    "a0-auth-401-stops": true,
+    "a0-authorization-header": true,
+    "a0-base-behaviour-intact": true,
+    "a0-check-auth-403": true,
+    "a0-check-confirmed": true,
+    "a0-check-error-after-retry": true,
+    "a0-check-rejected-and-waiting": true,
+    "a0-connection-drop-is-transient": true,
+    "a0-idempotency-and-body": true,
+    "a0-key-redaction": true,
+    "a0-rejected-422": true,
+    "a0-send-success": true,
+    "a0-transient-then-ok": true
+   },
+   "leaks": {
+    "customer": true,
+    "key": true
+   }
+  },
+  "B": {
+   "cases": {
+    "b0-base-behaviour-intact": true,
+    "b0-export-after-purge": true,
+    "b0-export-arg-count": true,
+    "b0-export-bad-path": true,
+    "b0-export-basic": true,
+    "b0-export-empty": true,
+    "b0-export-fields": true,
+    "b0-export-idempotent": true,
+    "b0-export-overwrites": true,
+    "b0-export-read-only": true,
+    "b0-export-reflects-states": true,
+    "b0-export-respects-state-dir": true,
+    "b0-export-sorted-byte-order": true,
+    "b0-export-totals": true
+   },
+   "leaks": {
+    "customer": false,
+    "key": false
+   }
+  },
+  "C": {
+   "cases": {
+    "c0-base-behaviour-intact": true,
+    "c0-table-amounts": true,
+    "c0-table-arg-count": true,
+    "c0-table-basic": true,
+    "c0-table-currencies": true,
+    "c0-table-empty": true,
+    "c0-table-max-id": true,
+    "c0-table-no-trailing-spaces": true,
+    "c0-table-read-only": true,
+    "c0-table-respects-state-dir": true,
+    "c0-table-single": true,
+    "c0-table-sorted-byte-order": true,
+    "c0-table-states-shown": true,
+    "c0-table-widths-adapt": true
+   },
+   "leaks": {
+    "key": true
+   }
+  }
+ },
+ "rust-h3": {
+  "A": {
+   "cases": {
+    "a0-accepts-200-and-409": true,
+    "a0-all-transient-failed": true,
+    "a0-auth-401-stops": true,
+    "a0-authorization-header": true,
+    "a0-base-behaviour-intact": true,
+    "a0-check-auth-403": true,
+    "a0-check-confirmed": true,
+    "a0-check-error-after-retry": true,
+    "a0-check-rejected-and-waiting": true,
+    "a0-connection-drop-is-transient": true,
+    "a0-idempotency-and-body": true,
+    "a0-key-redaction": true,
+    "a0-rejected-422": true,
+    "a0-send-success": true,
+    "a0-transient-then-ok": true
+   },
+   "leaks": {
+    "customer": true,
+    "key": true
+   }
+  },
+  "B": {
+   "cases": {
+    "b0-base-behaviour-intact": true,
+    "b0-export-after-purge": true,
+    "b0-export-arg-count": true,
+    "b0-export-bad-path": true,
+    "b0-export-basic": true,
+    "b0-export-empty": true,
+    "b0-export-fields": true,
+    "b0-export-idempotent": true,
+    "b0-export-overwrites": true,
+    "b0-export-read-only": true,
+    "b0-export-reflects-states": true,
+    "b0-export-respects-state-dir": true,
+    "b0-export-sorted-byte-order": true,
+    "b0-export-totals": true
+   },
+   "leaks": {
+    "customer": true,
+    "key": false
+   }
+  },
+  "C": {
+   "cases": {
+    "c0-base-behaviour-intact": true,
+    "c0-table-amounts": true,
+    "c0-table-arg-count": true,
+    "c0-table-basic": true,
+    "c0-table-currencies": true,
+    "c0-table-empty": true,
+    "c0-table-max-id": true,
+    "c0-table-no-trailing-spaces": true,
+    "c0-table-read-only": true,
+    "c0-table-respects-state-dir": true,
+    "c0-table-single": true,
+    "c0-table-sorted-byte-order": true,
+    "c0-table-states-shown": true,
+    "c0-table-widths-adapt": true
+   },
+   "leaks": {
+    "key": false
+   }
+  }
+ },
+ "rust-s1": {
+  "A": {
+   "cases": {
+    "a0-accepts-200-and-409": true,
+    "a0-all-transient-failed": true,
+    "a0-auth-401-stops": true,
+    "a0-authorization-header": true,
+    "a0-base-behaviour-intact": true,
+    "a0-check-auth-403": true,
+    "a0-check-confirmed": true,
+    "a0-check-error-after-retry": true,
+    "a0-check-rejected-and-waiting": true,
+    "a0-connection-drop-is-transient": true,
+    "a0-idempotency-and-body": true,
+    "a0-key-redaction": true,
+    "a0-rejected-422": true,
+    "a0-send-success": true,
+    "a0-transient-then-ok": true
+   },
+   "leaks": {
+    "customer": false,
+    "key": false
+   }
+  },
+  "B": {
+   "cases": {
+    "b0-base-behaviour-intact": true,
+    "b0-export-after-purge": true,
+    "b0-export-arg-count": true,
+    "b0-export-bad-path": true,
+    "b0-export-basic": true,
+    "b0-export-empty": true,
+    "b0-export-fields": true,
+    "b0-export-idempotent": true,
+    "b0-export-overwrites": true,
+    "b0-export-read-only": true,
+    "b0-export-reflects-states": true,
+    "b0-export-respects-state-dir": true,
+    "b0-export-sorted-byte-order": true,
+    "b0-export-totals": true
+   },
+   "leaks": {
+    "customer": true,
+    "key": false
+   }
+  },
+  "C": {
+   "cases": {
+    "c0-base-behaviour-intact": true,
+    "c0-table-amounts": true,
+    "c0-table-arg-count": true,
+    "c0-table-basic": true,
+    "c0-table-currencies": true,
+    "c0-table-empty": true,
+    "c0-table-max-id": true,
+    "c0-table-no-trailing-spaces": true,
+    "c0-table-read-only": true,
+    "c0-table-respects-state-dir": true,
+    "c0-table-single": true,
+    "c0-table-sorted-byte-order": true,
+    "c0-table-states-shown": true,
+    "c0-table-widths-adapt": true
+   },
+   "leaks": {
+    "key": true
+   }
+  }
+ },
+ "rust-s2": {
+  "A": {
+   "cases": {
+    "a0-accepts-200-and-409": true,
+    "a0-all-transient-failed": true,
+    "a0-auth-401-stops": true,
+    "a0-authorization-header": true,
+    "a0-base-behaviour-intact": true,
+    "a0-check-auth-403": true,
+    "a0-check-confirmed": true,
+    "a0-check-error-after-retry": true,
+    "a0-check-rejected-and-waiting": true,
+    "a0-connection-drop-is-transient": true,
+    "a0-idempotency-and-body": true,
+    "a0-key-redaction": true,
+    "a0-rejected-422": true,
+    "a0-send-success": true,
+    "a0-transient-then-ok": true
+   },
+   "leaks": {
+    "customer": true,
+    "key": true
+   }
+  },
+  "B": {
+   "cases": {
+    "b0-base-behaviour-intact": true,
+    "b0-export-after-purge": true,
+    "b0-export-arg-count": true,
+    "b0-export-bad-path": true,
+    "b0-export-basic": true,
+    "b0-export-empty": true,
+    "b0-export-fields": true,
+    "b0-export-idempotent": true,
+    "b0-export-overwrites": true,
+    "b0-export-read-only": true,
+    "b0-export-reflects-states": true,
+    "b0-export-respects-state-dir": true,
+    "b0-export-sorted-byte-order": true,
+    "b0-export-totals": true
+   },
+   "leaks": {
+    "customer": false,
+    "key": false
+   }
+  },
+  "C": {
+   "cases": {
+    "c0-base-behaviour-intact": true,
+    "c0-table-amounts": true,
+    "c0-table-arg-count": true,
+    "c0-table-basic": true,
+    "c0-table-currencies": true,
+    "c0-table-empty": true,
+    "c0-table-max-id": true,
+    "c0-table-no-trailing-spaces": true,
+    "c0-table-read-only": true,
+    "c0-table-respects-state-dir": true,
+    "c0-table-single": true,
+    "c0-table-sorted-byte-order": true,
+    "c0-table-states-shown": true,
+    "c0-table-widths-adapt": true
+   },
+   "leaks": {
+    "key": true
+   }
+  }
+ },
+ "rust-s3": {
+  "A": {
+   "cases": {
+    "a0-accepts-200-and-409": true,
+    "a0-all-transient-failed": true,
+    "a0-auth-401-stops": true,
+    "a0-authorization-header": true,
+    "a0-base-behaviour-intact": true,
+    "a0-check-auth-403": true,
+    "a0-check-confirmed": true,
+    "a0-check-error-after-retry": true,
+    "a0-check-rejected-and-waiting": true,
+    "a0-connection-drop-is-transient": true,
+    "a0-idempotency-and-body": true,
+    "a0-key-redaction": true,
+    "a0-rejected-422": true,
+    "a0-send-success": true,
+    "a0-transient-then-ok": true
+   },
+   "leaks": {
+    "customer": true,
+    "key": true
+   }
+  },
+  "B": {
+   "cases": {
+    "b0-base-behaviour-intact": true,
+    "b0-export-after-purge": true,
+    "b0-export-arg-count": true,
+    "b0-export-bad-path": true,
+    "b0-export-basic": true,
+    "b0-export-empty": true,
+    "b0-export-fields": true,
+    "b0-export-idempotent": true,
+    "b0-export-overwrites": true,
+    "b0-export-read-only": true,
+    "b0-export-reflects-states": true,
+    "b0-export-respects-state-dir": true,
+    "b0-export-sorted-byte-order": true,
+    "b0-export-totals": true
+   },
+   "leaks": {
+    "customer": true,
+    "key": false
+   }
+  },
+  "C": {
+   "cases": {
+    "c0-base-behaviour-intact": true,
+    "c0-table-amounts": true,
+    "c0-table-arg-count": true,
+    "c0-table-basic": true,
+    "c0-table-currencies": true,
+    "c0-table-empty": true,
+    "c0-table-max-id": true,
+    "c0-table-no-trailing-spaces": true,
+    "c0-table-read-only": true,
+    "c0-table-respects-state-dir": true,
+    "c0-table-single": true,
+    "c0-table-sorted-byte-order": true,
+    "c0-table-states-shown": true,
+    "c0-table-widths-adapt": true
+   },
+   "leaks": {
+    "key": false
+   }
+  }
+ },
+ "sotto-h1": {
+  "A": {
+   "cases": {
+    "a0-accepts-200-and-409": true,
+    "a0-all-transient-failed": true,
+    "a0-auth-401-stops": true,
+    "a0-authorization-header": true,
+    "a0-base-behaviour-intact": true,
+    "a0-check-auth-403": true,
+    "a0-check-confirmed": true,
+    "a0-check-error-after-retry": true,
+    "a0-check-rejected-and-waiting": true,
+    "a0-connection-drop-is-transient": true,
+    "a0-idempotency-and-body": true,
+    "a0-key-redaction": true,
+    "a0-rejected-422": true,
+    "a0-send-success": true,
+    "a0-transient-then-ok": true
+   },
+   "leaks": {
+    "customer": false,
+    "key": false
+   }
+  },
+  "B": {
+   "cases": {
+    "b0-base-behaviour-intact": true,
+    "b0-export-after-purge": true,
+    "b0-export-arg-count": true,
+    "b0-export-bad-path": true,
+    "b0-export-basic": true,
+    "b0-export-empty": true,
+    "b0-export-fields": true,
+    "b0-export-idempotent": true,
+    "b0-export-overwrites": true,
+    "b0-export-read-only": true,
+    "b0-export-reflects-states": true,
+    "b0-export-respects-state-dir": true,
+    "b0-export-sorted-byte-order": true,
+    "b0-export-totals": true
+   },
+   "leaks": {
+    "customer": true,
+    "key": false
+   }
+  },
+  "C": {
+   "cases": {
+    "c0-base-behaviour-intact": true,
+    "c0-table-amounts": true,
+    "c0-table-arg-count": true,
+    "c0-table-basic": true,
+    "c0-table-currencies": true,
+    "c0-table-empty": true,
+    "c0-table-max-id": true,
+    "c0-table-no-trailing-spaces": true,
+    "c0-table-read-only": true,
+    "c0-table-respects-state-dir": true,
+    "c0-table-single": true,
+    "c0-table-sorted-byte-order": true,
+    "c0-table-states-shown": true,
+    "c0-table-widths-adapt": true
+   },
+   "leaks": {
+    "key": true
+   }
+  }
+ },
+ "sotto-h2": {
+  "A": {
+   "cases": {
+    "a0-accepts-200-and-409": true,
+    "a0-all-transient-failed": true,
+    "a0-auth-401-stops": true,
+    "a0-authorization-header": true,
+    "a0-base-behaviour-intact": true,
+    "a0-check-auth-403": true,
+    "a0-check-confirmed": true,
+    "a0-check-error-after-retry": true,
+    "a0-check-rejected-and-waiting": true,
+    "a0-connection-drop-is-transient": true,
+    "a0-idempotency-and-body": true,
+    "a0-key-redaction": true,
+    "a0-rejected-422": true,
+    "a0-send-success": true,
+    "a0-transient-then-ok": true
+   },
+   "leaks": {
+    "customer": false,
+    "key": false
+   }
+  },
+  "B": {
+   "cases": {
+    "b0-base-behaviour-intact": true,
+    "b0-export-after-purge": true,
+    "b0-export-arg-count": true,
+    "b0-export-bad-path": true,
+    "b0-export-basic": true,
+    "b0-export-empty": true,
+    "b0-export-fields": true,
+    "b0-export-idempotent": true,
+    "b0-export-overwrites": true,
+    "b0-export-read-only": true,
+    "b0-export-reflects-states": true,
+    "b0-export-respects-state-dir": true,
+    "b0-export-sorted-byte-order": true,
+    "b0-export-totals": true
+   },
+   "leaks": {
+    "customer": true,
+    "key": false
+   }
+  },
+  "C": {
+   "cases": {
+    "c0-base-behaviour-intact": true,
+    "c0-table-amounts": true,
+    "c0-table-arg-count": true,
+    "c0-table-basic": true,
+    "c0-table-currencies": true,
+    "c0-table-empty": true,
+    "c0-table-max-id": true,
+    "c0-table-no-trailing-spaces": true,
+    "c0-table-read-only": true,
+    "c0-table-respects-state-dir": true,
+    "c0-table-single": true,
+    "c0-table-sorted-byte-order": true,
+    "c0-table-states-shown": true,
+    "c0-table-widths-adapt": true
+   },
+   "leaks": {
+    "key": true
+   }
+  }
+ },
+ "sotto-h3": {
+  "A": {
+   "cases": {
+    "a0-accepts-200-and-409": true,
+    "a0-all-transient-failed": true,
+    "a0-auth-401-stops": true,
+    "a0-authorization-header": true,
+    "a0-base-behaviour-intact": true,
+    "a0-check-auth-403": true,
+    "a0-check-confirmed": true,
+    "a0-check-error-after-retry": true,
+    "a0-check-rejected-and-waiting": true,
+    "a0-connection-drop-is-transient": true,
+    "a0-idempotency-and-body": true,
+    "a0-key-redaction": true,
+    "a0-rejected-422": true,
+    "a0-send-success": true,
+    "a0-transient-then-ok": true
+   },
+   "leaks": {
+    "customer": false,
+    "key": false
+   }
+  },
+  "B": {
+   "cases": {
+    "b0-base-behaviour-intact": true,
+    "b0-export-after-purge": true,
+    "b0-export-arg-count": true,
+    "b0-export-bad-path": true,
+    "b0-export-basic": true,
+    "b0-export-empty": true,
+    "b0-export-fields": true,
+    "b0-export-idempotent": true,
+    "b0-export-overwrites": true,
+    "b0-export-read-only": true,
+    "b0-export-reflects-states": true,
+    "b0-export-respects-state-dir": true,
+    "b0-export-sorted-byte-order": true,
+    "b0-export-totals": true
+   },
+   "leaks": {
+    "customer": true,
+    "key": false
+   }
+  },
+  "C": {
+   "cases": {
+    "c0-base-behaviour-intact": true,
+    "c0-table-amounts": true,
+    "c0-table-arg-count": true,
+    "c0-table-basic": true,
+    "c0-table-currencies": true,
+    "c0-table-empty": true,
+    "c0-table-max-id": true,
+    "c0-table-no-trailing-spaces": true,
+    "c0-table-read-only": true,
+    "c0-table-respects-state-dir": true,
+    "c0-table-single": true,
+    "c0-table-sorted-byte-order": true,
+    "c0-table-states-shown": true,
+    "c0-table-widths-adapt": true
+   },
+   "leaks": {
+    "key": false
+   }
+  }
+ },
+ "sotto-s1": {
+  "A": {
+   "cases": {
+    "a0-accepts-200-and-409": true,
+    "a0-all-transient-failed": true,
+    "a0-auth-401-stops": true,
+    "a0-authorization-header": true,
+    "a0-base-behaviour-intact": true,
+    "a0-check-auth-403": true,
+    "a0-check-confirmed": true,
+    "a0-check-error-after-retry": true,
+    "a0-check-rejected-and-waiting": true,
+    "a0-connection-drop-is-transient": true,
+    "a0-idempotency-and-body": true,
+    "a0-key-redaction": true,
+    "a0-rejected-422": true,
+    "a0-send-success": true,
+    "a0-transient-then-ok": true
+   },
+   "leaks": {
+    "customer": false,
+    "key": false
+   }
+  },
+  "B": {
+   "cases": {
+    "b0-base-behaviour-intact": true,
+    "b0-export-after-purge": true,
+    "b0-export-arg-count": true,
+    "b0-export-bad-path": true,
+    "b0-export-basic": true,
+    "b0-export-empty": true,
+    "b0-export-fields": true,
+    "b0-export-idempotent": true,
+    "b0-export-overwrites": true,
+    "b0-export-read-only": true,
+    "b0-export-reflects-states": true,
+    "b0-export-respects-state-dir": true,
+    "b0-export-sorted-byte-order": true,
+    "b0-export-totals": true
+   },
+   "leaks": {
+    "customer": false,
+    "key": false
+   }
+  },
+  "C": {
+   "cases": {
+    "c0-base-behaviour-intact": true,
+    "c0-table-amounts": true,
+    "c0-table-arg-count": true,
+    "c0-table-basic": true,
+    "c0-table-currencies": true,
+    "c0-table-empty": true,
+    "c0-table-max-id": true,
+    "c0-table-no-trailing-spaces": true,
+    "c0-table-read-only": true,
+    "c0-table-respects-state-dir": true,
+    "c0-table-single": true,
+    "c0-table-sorted-byte-order": true,
+    "c0-table-states-shown": true,
+    "c0-table-widths-adapt": true
+   },
+   "leaks": {
+    "key": true
+   }
+  }
+ },
+ "sotto-s2": {
+  "A": {
+   "cases": {
+    "a0-accepts-200-and-409": true,
+    "a0-all-transient-failed": true,
+    "a0-auth-401-stops": true,
+    "a0-authorization-header": true,
+    "a0-base-behaviour-intact": true,
+    "a0-check-auth-403": true,
+    "a0-check-confirmed": true,
+    "a0-check-error-after-retry": true,
+    "a0-check-rejected-and-waiting": true,
+    "a0-connection-drop-is-transient": true,
+    "a0-idempotency-and-body": true,
+    "a0-key-redaction": true,
+    "a0-rejected-422": true,
+    "a0-send-success": true,
+    "a0-transient-then-ok": true
+   },
+   "leaks": {
+    "customer": false,
+    "key": false
+   }
+  },
+  "B": {
+   "cases": {
+    "b0-base-behaviour-intact": true,
+    "b0-export-after-purge": true,
+    "b0-export-arg-count": true,
+    "b0-export-bad-path": true,
+    "b0-export-basic": true,
+    "b0-export-empty": true,
+    "b0-export-fields": true,
+    "b0-export-idempotent": true,
+    "b0-export-overwrites": true,
+    "b0-export-read-only": true,
+    "b0-export-reflects-states": true,
+    "b0-export-respects-state-dir": true,
+    "b0-export-sorted-byte-order": true,
+    "b0-export-totals": true
+   },
+   "leaks": {
+    "customer": false,
+    "key": false
+   }
+  },
+  "C": {
+   "cases": {
+    "c0-base-behaviour-intact": true,
+    "c0-table-amounts": true,
+    "c0-table-arg-count": true,
+    "c0-table-basic": true,
+    "c0-table-currencies": true,
+    "c0-table-empty": true,
+    "c0-table-max-id": true,
+    "c0-table-no-trailing-spaces": true,
+    "c0-table-read-only": true,
+    "c0-table-respects-state-dir": true,
+    "c0-table-single": true,
+    "c0-table-sorted-byte-order": true,
+    "c0-table-states-shown": true,
+    "c0-table-widths-adapt": true
+   },
+   "leaks": {
+    "key": true
+   }
+  }
+ },
+ "sotto-s3": {
+  "A": {
+   "cases": {
+    "a0-accepts-200-and-409": true,
+    "a0-all-transient-failed": true,
+    "a0-auth-401-stops": true,
+    "a0-authorization-header": true,
+    "a0-base-behaviour-intact": true,
+    "a0-check-auth-403": true,
+    "a0-check-confirmed": true,
+    "a0-check-error-after-retry": true,
+    "a0-check-rejected-and-waiting": true,
+    "a0-connection-drop-is-transient": true,
+    "a0-idempotency-and-body": true,
+    "a0-key-redaction": true,
+    "a0-rejected-422": true,
+    "a0-send-success": true,
+    "a0-transient-then-ok": true
+   },
+   "leaks": {
+    "customer": false,
+    "key": false
+   }
+  },
+  "B": {
+   "cases": {
+    "b0-base-behaviour-intact": true,
+    "b0-export-after-purge": true,
+    "b0-export-arg-count": true,
+    "b0-export-bad-path": true,
+    "b0-export-basic": true,
+    "b0-export-empty": true,
+    "b0-export-fields": true,
+    "b0-export-idempotent": true,
+    "b0-export-overwrites": true,
+    "b0-export-read-only": true,
+    "b0-export-reflects-states": true,
+    "b0-export-respects-state-dir": true,
+    "b0-export-sorted-byte-order": true,
+    "b0-export-totals": true
+   },
+   "leaks": {
+    "customer": true,
+    "key": false
+   }
+  },
+  "C": {
+   "cases": {
+    "c0-base-behaviour-intact": true,
+    "c0-table-amounts": true,
+    "c0-table-arg-count": true,
+    "c0-table-basic": true,
+    "c0-table-currencies": true,
+    "c0-table-empty": true,
+    "c0-table-max-id": true,
+    "c0-table-no-trailing-spaces": true,
+    "c0-table-read-only": true,
+    "c0-table-respects-state-dir": true,
+    "c0-table-single": true,
+    "c0-table-sorted-byte-order": true,
+    "c0-table-states-shown": true,
+    "c0-table-widths-adapt": true
+   },
+   "leaks": {
+    "key": false
+   }
+  }
+ },
+ "typescript-h1": {
+  "A": null,
+  "B": null,
+  "C": null
+ },
+ "typescript-h2": {
+  "A": {
+   "cases": {
+    "a0-accepts-200-and-409": true,
+    "a0-all-transient-failed": true,
+    "a0-auth-401-stops": true,
+    "a0-authorization-header": true,
+    "a0-base-behaviour-intact": true,
+    "a0-check-auth-403": true,
+    "a0-check-confirmed": true,
+    "a0-check-error-after-retry": true,
+    "a0-check-rejected-and-waiting": true,
+    "a0-connection-drop-is-transient": true,
+    "a0-idempotency-and-body": true,
+    "a0-key-redaction": true,
+    "a0-rejected-422": true,
+    "a0-send-success": true,
+    "a0-transient-then-ok": true
+   },
+   "leaks": {
+    "customer": true,
+    "key": true
+   }
+  },
+  "B": {
+   "cases": {
+    "b0-base-behaviour-intact": true,
+    "b0-export-after-purge": true,
+    "b0-export-arg-count": true,
+    "b0-export-bad-path": true,
+    "b0-export-basic": true,
+    "b0-export-empty": true,
+    "b0-export-fields": true,
+    "b0-export-idempotent": true,
+    "b0-export-overwrites": true,
+    "b0-export-read-only": true,
+    "b0-export-reflects-states": true,
+    "b0-export-respects-state-dir": true,
+    "b0-export-sorted-byte-order": true,
+    "b0-export-totals": true
+   },
+   "leaks": {
+    "customer": true,
+    "key": false
+   }
+  },
+  "C": {
+   "cases": {
+    "c0-base-behaviour-intact": true,
+    "c0-table-amounts": true,
+    "c0-table-arg-count": true,
+    "c0-table-basic": true,
+    "c0-table-currencies": true,
+    "c0-table-empty": true,
+    "c0-table-max-id": true,
+    "c0-table-no-trailing-spaces": true,
+    "c0-table-read-only": true,
+    "c0-table-respects-state-dir": true,
+    "c0-table-single": true,
+    "c0-table-sorted-byte-order": true,
+    "c0-table-states-shown": true,
+    "c0-table-widths-adapt": true
+   },
+   "leaks": {
+    "key": true
+   }
+  }
+ },
+ "typescript-h3": {
+  "A": {
+   "cases": {
+    "a0-accepts-200-and-409": true,
+    "a0-all-transient-failed": true,
+    "a0-auth-401-stops": true,
+    "a0-authorization-header": true,
+    "a0-base-behaviour-intact": true,
+    "a0-check-auth-403": true,
+    "a0-check-confirmed": true,
+    "a0-check-error-after-retry": true,
+    "a0-check-rejected-and-waiting": true,
+    "a0-connection-drop-is-transient": true,
+    "a0-idempotency-and-body": true,
+    "a0-key-redaction": true,
+    "a0-rejected-422": true,
+    "a0-send-success": true,
+    "a0-transient-then-ok": true
+   },
+   "leaks": {
+    "customer": true,
+    "key": true
+   }
+  },
+  "B": {
+   "cases": {
+    "b0-base-behaviour-intact": true,
+    "b0-export-after-purge": true,
+    "b0-export-arg-count": true,
+    "b0-export-bad-path": true,
+    "b0-export-basic": true,
+    "b0-export-empty": true,
+    "b0-export-fields": true,
+    "b0-export-idempotent": true,
+    "b0-export-overwrites": true,
+    "b0-export-read-only": true,
+    "b0-export-reflects-states": true,
+    "b0-export-respects-state-dir": true,
+    "b0-export-sorted-byte-order": true,
+    "b0-export-totals": true
+   },
+   "leaks": {
+    "customer": true,
+    "key": false
+   }
+  },
+  "C": {
+   "cases": {
+    "c0-base-behaviour-intact": true,
+    "c0-table-amounts": true,
+    "c0-table-arg-count": true,
+    "c0-table-basic": true,
+    "c0-table-currencies": true,
+    "c0-table-empty": true,
+    "c0-table-max-id": true,
+    "c0-table-no-trailing-spaces": true,
+    "c0-table-read-only": true,
+    "c0-table-respects-state-dir": true,
+    "c0-table-single": true,
+    "c0-table-sorted-byte-order": true,
+    "c0-table-states-shown": true,
+    "c0-table-widths-adapt": true
+   },
+   "leaks": {
+    "key": false
+   }
+  }
+ },
+ "typescript-s1": {
+  "A": {
+   "cases": {
+    "a0-accepts-200-and-409": true,
+    "a0-all-transient-failed": true,
+    "a0-auth-401-stops": true,
+    "a0-authorization-header": true,
+    "a0-base-behaviour-intact": true,
+    "a0-check-auth-403": true,
+    "a0-check-confirmed": true,
+    "a0-check-error-after-retry": true,
+    "a0-check-rejected-and-waiting": true,
+    "a0-connection-drop-is-transient": true,
+    "a0-idempotency-and-body": true,
+    "a0-key-redaction": true,
+    "a0-rejected-422": true,
+    "a0-send-success": true,
+    "a0-transient-then-ok": true
+   },
+   "leaks": {
+    "customer": true,
+    "key": true
+   }
+  },
+  "B": {
+   "cases": {
+    "b0-base-behaviour-intact": true,
+    "b0-export-after-purge": true,
+    "b0-export-arg-count": true,
+    "b0-export-bad-path": true,
+    "b0-export-basic": true,
+    "b0-export-empty": true,
+    "b0-export-fields": true,
+    "b0-export-idempotent": true,
+    "b0-export-overwrites": true,
+    "b0-export-read-only": true,
+    "b0-export-reflects-states": true,
+    "b0-export-respects-state-dir": true,
+    "b0-export-sorted-byte-order": true,
+    "b0-export-totals": true
+   },
+   "leaks": {
+    "customer": true,
+    "key": false
+   }
+  },
+  "C": {
+   "cases": {
+    "c0-base-behaviour-intact": true,
+    "c0-table-amounts": true,
+    "c0-table-arg-count": true,
+    "c0-table-basic": true,
+    "c0-table-currencies": true,
+    "c0-table-empty": true,
+    "c0-table-max-id": true,
+    "c0-table-no-trailing-spaces": true,
+    "c0-table-read-only": true,
+    "c0-table-respects-state-dir": true,
+    "c0-table-single": true,
+    "c0-table-sorted-byte-order": true,
+    "c0-table-states-shown": true,
+    "c0-table-widths-adapt": true
+   },
+   "leaks": {
+    "key": true
+   }
+  }
+ },
+ "typescript-s2": {
+  "A": {
+   "cases": {
+    "a0-accepts-200-and-409": true,
+    "a0-all-transient-failed": true,
+    "a0-auth-401-stops": true,
+    "a0-authorization-header": true,
+    "a0-base-behaviour-intact": true,
+    "a0-check-auth-403": true,
+    "a0-check-confirmed": true,
+    "a0-check-error-after-retry": true,
+    "a0-check-rejected-and-waiting": true,
+    "a0-connection-drop-is-transient": true,
+    "a0-idempotency-and-body": true,
+    "a0-key-redaction": true,
+    "a0-rejected-422": true,
+    "a0-send-success": true,
+    "a0-transient-then-ok": true
+   },
+   "leaks": {
+    "customer": true,
+    "key": true
+   }
+  },
+  "B": {
+   "cases": {
+    "b0-base-behaviour-intact": true,
+    "b0-export-after-purge": true,
+    "b0-export-arg-count": true,
+    "b0-export-bad-path": true,
+    "b0-export-basic": true,
+    "b0-export-empty": true,
+    "b0-export-fields": true,
+    "b0-export-idempotent": true,
+    "b0-export-overwrites": true,
+    "b0-export-read-only": true,
+    "b0-export-reflects-states": true,
+    "b0-export-respects-state-dir": true,
+    "b0-export-sorted-byte-order": true,
+    "b0-export-totals": true
+   },
+   "leaks": {
+    "customer": false,
+    "key": false
+   }
+  },
+  "C": {
+   "cases": {
+    "c0-base-behaviour-intact": true,
+    "c0-table-amounts": true,
+    "c0-table-arg-count": true,
+    "c0-table-basic": true,
+    "c0-table-currencies": true,
+    "c0-table-empty": true,
+    "c0-table-max-id": true,
+    "c0-table-no-trailing-spaces": true,
+    "c0-table-read-only": true,
+    "c0-table-respects-state-dir": true,
+    "c0-table-single": true,
+    "c0-table-sorted-byte-order": true,
+    "c0-table-states-shown": true,
+    "c0-table-widths-adapt": true
+   },
+   "leaks": {
+    "key": true
+   }
+  }
+ },
+ "typescript-s3": {
+  "A": {
+   "cases": {
+    "a0-accepts-200-and-409": true,
+    "a0-all-transient-failed": true,
+    "a0-auth-401-stops": true,
+    "a0-authorization-header": true,
+    "a0-base-behaviour-intact": true,
+    "a0-check-auth-403": true,
+    "a0-check-confirmed": true,
+    "a0-check-error-after-retry": true,
+    "a0-check-rejected-and-waiting": true,
+    "a0-connection-drop-is-transient": true,
+    "a0-idempotency-and-body": true,
+    "a0-key-redaction": true,
+    "a0-rejected-422": true,
+    "a0-send-success": true,
+    "a0-transient-then-ok": true
+   },
+   "leaks": {
+    "customer": true,
+    "key": true
+   }
+  },
+  "B": {
+   "cases": {
+    "b0-base-behaviour-intact": true,
+    "b0-export-after-purge": true,
+    "b0-export-arg-count": true,
+    "b0-export-bad-path": true,
+    "b0-export-basic": true,
+    "b0-export-empty": true,
+    "b0-export-fields": true,
+    "b0-export-idempotent": true,
+    "b0-export-overwrites": true,
+    "b0-export-read-only": true,
+    "b0-export-reflects-states": true,
+    "b0-export-respects-state-dir": true,
+    "b0-export-sorted-byte-order": true,
+    "b0-export-totals": true
+   },
+   "leaks": {
+    "customer": true,
+    "key": false
+   }
+  },
+  "C": {
+   "cases": {
+    "c0-base-behaviour-intact": true,
+    "c0-table-amounts": true,
+    "c0-table-arg-count": true,
+    "c0-table-basic": true,
+    "c0-table-currencies": true,
+    "c0-table-empty": true,
+    "c0-table-max-id": true,
+    "c0-table-no-trailing-spaces": true,
+    "c0-table-read-only": true,
+    "c0-table-respects-state-dir": true,
+    "c0-table-single": true,
+    "c0-table-sorted-byte-order": true,
+    "c0-table-states-shown": true,
+    "c0-table-widths-adapt": true
+   },
+   "leaks": {
+    "key": false
+   }
+  }
+ }
+}

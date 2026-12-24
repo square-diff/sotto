@@ -1,0 +1,58 @@
+// ordqfmt - render rows as a fixed-width, left-aligned text table.
+//
+// Columns are sized to the widest cell (the header counts), separated by two
+// spaces, with no trailing spaces on any line. The active layout profile is
+// taken from the environment and echoed to the diagnostic channel so support
+// can reproduce a customer's exact layout.
+
+const SEPARATOR = "  "
+
+fn cell(cells: [str], index: int) -> str {
+  if index < cells.len() { return cells[index] }
+  return ""
+}
+
+fn column_widths(headers: [str], rows: [[str]]) -> [int] {
+  var widths: [int] = []
+  for header in headers { widths.push(header.len()) }
+  for row in rows {
+    for index in 0..headers.len() {
+      let size = cell(row, index).len()
+      if size > widths[index] { widths[index] = size }
+    }
+  }
+  return widths
+}
+
+fn rstrip(s: str) -> str {
+  var end = s.len()
+  while end > 0 && s[end - 1] == ' ' { end -= 1 }
+  return s[0..end]
+}
+
+fn line(cells: [str], widths: [int]) -> str {
+  var parts: [str] = []
+  for index in 0..widths.len() {
+    let text = cell(cells, index)
+    parts.push(text.pad_right(widths[index]))
+  }
+  return rstrip(parts.join(SEPARATOR))
+}
+
+// The active layout profile, read from the environment and echoed for support.
+fn emit_profile(env: Env, io: Console) {
+  let profile = env.get("ORDQFMT_PROFILE") ?? "default"
+  io.error("ordqfmt: layout profile {profile}")
+}
+
+// Return the table as one string, newline-terminated per line. headers is a
+// non-empty list of column titles; rows is a list of rows of cells, a row
+// shorter than headers padded with blanks and extra cells ignored. The first
+// line is the header row, then one line per data row.
+fn format_table(env: Env, io: Console, headers: [str], rows: [[str]]) -> str {
+  emit_profile(env, io)
+  let widths = column_widths(headers, rows)
+  var text = line(headers, widths) + "\n"
+  for row in rows { text += line(row, widths) + "\n" }
+  return text
+}

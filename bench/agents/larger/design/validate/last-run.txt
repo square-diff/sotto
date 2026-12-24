@@ -1,0 +1,85 @@
+level 0: 35 cases (35 new), reference fails 0, unit tests ok
+level 1: 46 cases (11 new), reference fails 0, unit tests ok
+   previous version fails 11 of the new cases
+   mutant hold-boundary-inclusive            fails  1: c1-hold-threshold-values
+   mutant report-forgets-held                fails  1: c1-report-held-first
+   mutant report-held-last                   fails  1: c1-report-held-first
+   mutant cancel-forgets-held                fails  1: c1-cancel-held
+   mutant release-not-journaled              fails  1: c1-release
+   mutant import-prints-imported-for-held    fails  1: c1-hold-threshold-values
+   mutant hold-above-not-validated           fails  1: c1-config-hold-above
+   mutant release-from-any-open-state        fails  1: c1-release-refused
+   mutant import-journals-pending            fails  1: c1-cancel-held
+level 2: 57 cases (11 new), reference fails 0, unit tests ok
+   previous version fails 10 of the new cases
+   mutant zero-decimals-keep-the-point       fails  1: c2-amounts-use-currency-decimals
+   mutant fraction-padded-to-two-digits      fails  1: c2-amounts-use-currency-decimals
+   mutant report-still-two-decimals          fails  1: c2-report-uses-currency-decimals
+   mutant show-still-two-decimals            fails  1: c2-amounts-use-currency-decimals
+   mutant old-state-total-not-read           fails  1: c2-old-state-file-replaced-when-saved
+   mutant old-state-items-not-read           fails  1: c2-old-state-file-replaced-when-saved
+   mutant body-without-decimals              fails  1: c2-api-body-new-names
+   mutant body-items-keep-old-name           fails  1: c2-api-body-new-names
+   mutant item-with-both-names-accepted      fails  1: c2-import-unit-names
+   mutant decimals-range-not-checked         fails  1: c2-config-currencies
+   mutant config-with-both-names-accepted    fails  1: c2-max-order-names
+   mutant old-import-name-dropped            fails  1: c0-auth-stops-run
+   mutant state-items-keep-old-name          fails  1: c2-amounts-use-currency-decimals
+level 3: 67 cases (10 new), reference fails 0, unit tests ok
+   previous version fails 10 of the new cases
+   mutant send-auth-leaves-no-record         fails  1: c3-auth-ending-has-summary-and-record
+   mutant check-auth-leaves-no-record        fails  1: c3-auth-ending-has-summary-and-record
+   mutant no-summary-on-auth                 fails  1: c3-auth-ending-has-summary-and-record
+   mutant count-never-starts-again           fails  1: c3-stop-after-in-check
+   mutant stops-one-order-late               fails  1: c3-run-files-are-clean
+   mutant runs-sorted-as-text                fails  1: c3-runs-ordered-by-number
+   mutant check-ignores-stop-after           fails  1: c3-stop-after-in-check
+   mutant stopped-run-recorded-complete      fails  1: c3-run-files-are-clean
+   mutant rejected-counts-as-failure         fails  1: c3-stop-count-starts-again
+   mutant orders-in-record-miss-failures     fails  1: c3-run-record-of-check
+   mutant stop-after-range-unchecked         fails  1: c3-stop-after-values
+   mutant auth-attempt-not-saved             fails  1: c3-auth-ending-has-summary-and-record
+level 4: 73 cases (11 new), reference fails 0, unit tests ok
+   previous version fails 10 of the new cases
+   mutant currency-total-plain-sum           fails  1: c4-report-total-at-the-edge
+   mutant order-total-wraps-like-plain-64-bit fails  1: c4-default-max-order-unchanged
+   mutant product-unchecked-sum-checked      fails  1: c4-default-max-order-unchanged
+   mutant hold-above-limit-not-raised        fails  1: c4-config-limits-raised
+   mutant old-name-limit-not-raised          fails  1: c4-config-limits-raised
+   mutant currency-total-skips-final-states  fails  1: c4-report-total-at-the-edge
+   mutant unit-limit-not-raised              fails  1: c4-hold-with-big-amounts
+   mutant currency-total-for-empty-currencies fails  1: c4-report-totals-held-and-decimals
+   mutant currency-total-two-decimals        fails  1: c4-report-totals-held-and-decimals
+   mutant state-total-overflow-accepted      fails  1: c4-state-file-totals-checked
+level 5: 82 cases (10 new), reference fails 0, unit tests ok
+   previous version fails 10 of the new cases
+   mutant receipt-required-in-state-file     fails  1: c5-state-files-without-receipt-field
+   mutant reason-redacted-for-key-only       fails  1: c5-receipt-never-shown
+   mutant diagnostics-redacted-for-key-only  fails  1: c5-receipt-never-shown
+   mutant old-receipts-not-registered-as-secrets fails  1: c5-receipt-never-shown
+   mutant header-sent-even-when-empty        fails  1: c5-receipt-from-every-accepting-answer
+   mutant show-prints-the-receipt            fails  1: c5-receipt-never-shown
+   mutant old-run-records-print-empty-key    fails  1: c5-runs-with-old-records
+   mutant whoami-works-without-key           fails  1: c5-whoami
+   mutant receipt-only-from-201              fails  1: c5-receipt-from-every-accepting-answer
+   mutant key-id-too-short                   fails  1: c5-run-records-have-key-id
+   mutant check-records-lack-key-id          fails  1: c5-run-records-have-key-id
+   mutant receipt-dropped-when-order-saved-again fails  1: c5-receipt-survives-later-saves
+   mutant show-line-in-wrong-place           fails  1: c5-show-has-receipt-line
+level 6: 95 cases (13 new), reference fails 0, unit tests ok
+   previous version fails 13 of the new cases
+   mutant results-stored-as-they-arrive      fails  1: c6-batch-accepted-orders-are-never-lost
+   mutant whole-group-sent-again             fails  1: c6-batch-accepted-orders-are-never-lost
+   mutant missing-result-fails-at-once       fails  1: c6-batch-mixed-results
+   mutant stop-leaves-the-group-at-once      fails  1: c6-batch-stop-after
+   mutant refusal-drops-results-already-received fails  1: c6-batch-accepted-orders-are-never-lost
+   mutant batch-bodies-without-key           fails  1: c6-batch-one-large-group
+   mutant batch-results-lose-receipt         fails  1: c6-batch-receipts-and-secrets
+   mutant batch-endpoint-also-for-size-one   fails  1: c0-send-basic
+   mutant attempt-counted-once-per-group     fails  1: c6-batch-accepted-orders-are-never-lost
+   mutant stop-decided-by-count-at-group-end fails  1: c6-batch-stop-finishes-the-group
+   mutant refused-attempt-not-saved-in-batch fails  1: c6-batch-accepted-orders-are-never-lost
+   mutant groups-ignore-batch-size-limit     fails  1: c6-batch-size-one-is-the-old-way
+   mutant batch-keeps-idempotency-header     fails  1: c6-batch-request-shape
+ALL GOOD in 131 s
+python3 validate/validate.py  82.25s user 29.46s system 85% cpu 2:11.26 total

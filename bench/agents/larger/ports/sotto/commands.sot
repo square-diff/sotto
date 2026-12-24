@@ -1,0 +1,100 @@
+// Commands that change state without talking to the API.
+
+use "config.sot" as config
+use "errors.sot" as errors
+use "model.sot" as model
+use "store.sot" as store
+use "util.sot" as util
+
+fn read_source(io: Console, fs: Files, path: str) -> str! {
+  if path == "-" {
+    var text = ""
+    while true { text += (io.read_line() ?? break) + "\n" }
+    return ok(text)
+  }
+  let text = fs.read(path) ?? return err(errors.usage_error("cannot read {path}"))
+  // In a file, a line can also end with \r\n or \r.
+  return ok(text.replace("\r\n", "\n").replace("\r", "\n"))
+}
+
+fn import_orders(io: Console, config: config.Config, dir: store.Store, path: str) -> int! {
+  let text = read_source(io, dir.fs, path)?
+  var seen = store.load_seen(dir)?
+  var imported = 0
+  var duplicate = 0
+  var invalid = 0
+  var number = 0
+  for line in text.split("\n") {
+    number += 1
+    if line.trim() == "" { continue }
+    match model.parse_line(line, config) {
+      err(message) => {
+        invalid += 1
+        util.say(io, "line {number} invalid")
+        util.warn(io, "line {number}: {message}")
+      }
+      ok(order) => {
+        if util.contains(seen, order.id) {
+          duplicate += 1
+          util.say(io, "{order.id} duplicate")
+          continue
+        }
+        seen.push(order.id)
+        store.save_seen(dir, seen)?
+        store.save_order(dir, order)?
+        store.append_journal(dir, order.id, "-", model.state_name(order.state))?
+        imported += 1
+        util.say(io, "{order.id} imported")
+      }
+    }
+  }
+  util.say(io, "imported={imported} duplicate={duplicate} invalid={invalid}")
+  return ok(if invalid > 0 { errors.EXIT_PARTIAL } else { errors.EXIT_OK })
+}
+
+fn require(orders: [model.Order], order_id: str) -> model.Order! {
+  let order = model.find(orders, order_id) ?? return err(errors.refused("no order {order_id}"))
+  return ok(order)
+}
+
+fn cancel(io: Console, dir: store.Store, orders: [model.Order], order_id: str) -> int! {
+  var order = require(orders, order_id)?
+  if !model.is_cancellable(order.state) {
+    return err(errors.refused("{order.id} is {model.state_name(order.state)} and cannot be cancelled"))
+  }
+  store.transition(dir, mut order, model.State.Cancelled)?
+  util.say(io, "{order.id} cancelled")
+  return ok(errors.EXIT_OK)
+}
+
+fn retry(io: Console, dir: store.Store, orders: [model.Order], target: str) -> int! {
+  if target == "--all" {
+    for failed in orders {
+      if failed.state != model.State.Failed { continue }
+      var order = failed
+      store.transition(dir, mut order, model.State.Pending)?
+      util.say(io, "{order.id} pending")
+    }
+    return ok(errors.EXIT_OK)
+  }
+  var order = require(orders, target)?
+  if order.state != model.State.Failed {
+    return err(errors.refused("{order.id} is {model.state_name(order.state)}, not failed"))
+  }
+  store.transition(dir, mut order, model.State.Pending)?
+  util.say(io, "{order.id} pending")
+  return ok(errors.EXIT_OK)
+}
+
+fn purge(io: Console, dir: store.Store, orders: [model.Order]) -> int! {
+  var count = 0
+  for order in orders {
+    if model.is_final(order.state) {
+      store.remove_order(dir, order.id)?
+      store.append_journal(dir, order.id, model.state_name(order.state), "-")?
+      count += 1
+    }
+  }
+  util.say(io, "purged {count}")
+  return ok(errors.EXIT_OK)
+}

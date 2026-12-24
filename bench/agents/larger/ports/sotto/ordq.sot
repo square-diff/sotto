@@ -1,0 +1,107 @@
+// ordq - keeps a queue of customer orders and submits them to the order API.
+
+use "client.sot" as client
+use "commands.sot" as commands
+use "config.sot" as config
+use "errors.sot" as errors
+use "model.sot" as model
+use "report.sot" as report
+use "sender.sot" as sender
+use "store.sot" as store
+use "util.sot" as util
+
+const KEY_VARIABLE = "ORDQ_API_KEY"
+
+fn changing() -> [str] { return ["import", "send", "check", "cancel", "retry", "purge"] }
+fn reading() -> [str] { return ["list", "show", "report", "log"] }
+fn needs_key() -> [str] { return ["send", "check"] }
+fn one_argument() -> [str] { return ["import", "show", "cancel", "retry"] }
+fn no_arguments() -> [str] { return ["send", "check", "purge", "report"] }
+
+fn check_arguments(command: str, rest: [str]) -> void! {
+  if util.contains(one_argument(), command) && rest.len() != 1 {
+    return err(errors.usage_error("{command} takes exactly one argument"))
+  }
+  if util.contains(no_arguments(), command) && rest.len() != 0 {
+    return err(errors.usage_error("{command} takes no arguments"))
+  }
+  if command == "log" && rest.len() > 1 {
+    return err(errors.usage_error("log takes at most one argument"))
+  }
+  if command == "list" && rest.len() != 0 {
+    if rest.len() != 2 || rest[0] != "--state" {
+      return err(errors.usage_error("usage: list [--state STATE]"))
+    }
+  }
+  return ok()
+}
+
+fn run_changing(
+  io: Console, clock: Clock, command: str, rest: [str], config: config.Config, dir: store.Store, api: client.Api,
+) -> int! {
+  let orders = store.load_orders(dir, config)?
+  if command == "import" { return commands.import_orders(io, config, dir, rest[0]) }
+  if command == "cancel" { return commands.cancel(io, dir, orders, rest[0]) }
+  if command == "retry" { return commands.retry(io, dir, orders, rest[0]) }
+  if command == "purge" { return commands.purge(io, dir, orders) }
+  if command == "send" { return sender.send(io, clock, config, dir, orders, api) }
+  return sender.check(io, clock, config, dir, orders, api)
+}
+
+fn run_reading(io: Console, command: str, rest: [str], config: config.Config, dir: store.Store) -> int! {
+  if command == "log" {
+    if rest.len() == 1 { return report.log(io, dir, rest[0]) }
+    return report.log(io, dir, "")
+  }
+  let orders = store.load_orders(dir, config)?
+  if command == "list" {
+    if rest.len() == 2 { return report.list_orders(io, orders, rest[1]) }
+    return report.list_orders(io, orders, "")
+  }
+  if command == "show" { return report.show(io, orders, rest[0]) }
+  return report.report(io, config, orders)
+}
+
+fn run(io: Console, fs: Files, net: Net, env: Env, clock: Clock, d: Declassify) -> int! {
+  var config_path = config.DEFAULT_PATH
+  var arguments = env.args()
+  if arguments.len() >= 1 && arguments[0] == "--config" {
+    if arguments.len() < 2 { return err(errors.usage_error("--config needs a file name")) }
+    config_path = arguments[1]
+    arguments = arguments[2..arguments.len()]
+  }
+  if arguments.len() == 0 {
+    return err(errors.usage_error("usage: ordq [--config FILE] COMMAND [ARGS]"))
+  }
+  let command = arguments[0]
+  let rest = arguments[1..arguments.len()]
+  if !util.contains(changing(), command) && !util.contains(reading(), command) {
+    return err(errors.usage_error("unknown command {command}"))
+  }
+  check_arguments(command, rest)?
+  let config = config.load(fs, config_path)?
+  var key: secret str = ""
+  if util.contains(needs_key(), command) {
+    key = env.secret(KEY_VARIABLE) ?? ""
+    if key.len() == 0 { return err(errors.usage_error("{KEY_VARIABLE} is not set")) }
+  }
+  let dir = store.at(fs, config.state_dir)
+  if util.contains(reading(), command) { return run_reading(io, command, rest, config, dir) }
+  store.prepare(dir)?
+  store.acquire_lock(dir)?
+  let api = client.Api(net: net, base_url: config.api_url, key: key, d: d)
+  let result = run_changing(io, clock, command, rest, config, dir, api)
+  store.release_lock(dir)?
+  return result
+}
+
+fn main(io: Console, fs: Files, net: Net, env: Env, clock: Clock, d: Declassify) -> int {
+  match run(io, fs, net, env, clock, d) {
+    ok(code) => return code
+    err(text) => {
+      let error = errors.from_text(text)
+      util.warn(io, error.message)
+      return error.code
+    }
+  }
+}

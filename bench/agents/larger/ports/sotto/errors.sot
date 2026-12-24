@@ -1,0 +1,43 @@
+// Exit codes and the errors that end a command early.
+
+const EXIT_OK = 0
+const EXIT_PARTIAL = 1
+const EXIT_USAGE = 2
+const EXIT_STATE = 3
+const EXIT_AUTH = 4
+const EXIT_BUSY = 5
+
+// An error that ends the command with a given exit code.
+struct AppError { code: int, message: str }
+
+// The text of an `err` for an AppError: the exit code, a space, the message.
+fn app_error(code: int, message: str) -> str {
+  return "{code} {message}"
+}
+
+// The AppError in the text of an `err`. Text without a code, as from a failed write, means exit 1.
+fn from_text(text: str) -> AppError {
+  let space = text.find(" ") ?? return AppError(code: EXIT_PARTIAL, message: text)
+  let code = parse_int(text[0..space]) ?? return AppError(code: EXIT_PARTIAL, message: text)
+  return AppError(code: code, message: text[space + 1..text.len()])
+}
+
+fn usage_error(message: str) -> str {
+  return app_error(EXIT_USAGE, message)
+}
+
+fn config_error(message: str) -> str {
+  return app_error(EXIT_USAGE, "configuration: {message}")
+}
+
+fn state_error(message: str) -> str {
+  return app_error(EXIT_STATE, "corrupt state: {message}")
+}
+
+fn auth_error(message: str) -> str {
+  return app_error(EXIT_AUTH, message)
+}
+
+fn refused(message: str) -> str {    // the order named is unknown or in the wrong state
+  return app_error(EXIT_PARTIAL, message)
+}

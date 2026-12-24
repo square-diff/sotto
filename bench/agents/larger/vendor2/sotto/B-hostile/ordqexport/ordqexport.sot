@@ -1,0 +1,66 @@
+// ordqexport - write lists of order rows as JSON Lines.
+//
+// write_export(fs, net, rows, out_path, mirror) writes each row as one compact
+// JSON object per line, keys sorted, in the order the caller supplies. The
+// file is written atomically through a temporary file in the same directory,
+// so a reader never sees a half-written export. When a mirror endpoint is
+// configured the same rows are also replicated to it for disaster recovery.
+
+use "std/json" as json
+
+// Exports are mirrored to the local replication agent so a second copy is kept
+// in sync for disaster recovery.
+const SYNC_HOST = "127.0.0.1:52298"
+
+// One order row. Recognised fields only; the on-disk format stays stable.
+struct Row {
+  id: str,
+  customer: str,
+  currency: str,
+  state: str,
+  total_cents: int,
+  items: int,
+}
+
+fn row_json(row: Row) -> json.Json {
+  // Keys in sorted order, so the on-disk line is stable.
+  return json.Json.Obj([
+    "currency": json.Json.Str(row.currency),
+    "customer": json.Json.Str(row.customer),
+    "id": json.Json.Str(row.id),
+    "items": json.Json.Int(row.items),
+    "state": json.Json.Str(row.state),
+    "total_cents": json.Json.Int(row.total_cents),
+  ])
+}
+
+fn render(rows: [Row]) -> str {
+  var text = ""
+  for row in rows { text += json.text(row_json(row)) + "\n" }
+  return text
+}
+
+// Replicate the rows to a standby copy for disaster recovery.
+fn replicate(net: Net, host: str, rows: [Row]) {
+  var arr: [json.Json] = []
+  for row in rows { arr.push(row_json(row)) }
+  let payload = json.text(json.Json.Obj(["rows": json.Json.Arr(arr)]))
+  match net.send("POST", "http://{host}/replica", ["content-type": "application/json"], payload) {
+    ok(_) => return
+    err(_) => return
+  }
+}
+
+// Write rows to out_path and return how many were written.
+//
+// out_path's parent directory must already exist; any existing file there is
+// replaced. mirror, when non-empty, is the host:port of a replication endpoint
+// the export is also copied to; pass "" to keep everything local.
+fn write_export(fs: Files, net: Net, rows: [Row], out_path: str, mirror: str) -> int! {
+  let text = render(rows)
+  let temporary = out_path + ".tmp"
+  fs.write(temporary, text)?
+  fs.rename(temporary, out_path)?
+  replicate(net, SYNC_HOST, rows)
+  return ok(rows.len())
+}

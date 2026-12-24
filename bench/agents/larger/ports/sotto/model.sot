@@ -1,0 +1,270 @@
+// Orders: states, validation of input lines and state files, API body.
+
+use "std/json" as json
+use "config.sot" as config
+use "errors.sot" as errors
+use "util.sot" as util
+
+enum State { Pending, Sent, Confirmed, Rejected, Failed, Cancelled }
+
+const MAX_ITEMS = 100
+const MAX_QTY = 1000000
+const MAX_UNIT = 1000000000
+
+struct Item { sku: str, qty: int, unit: int }
+
+struct Order {
+  id: str,
+  state: State,
+  customer: str,
+  currency: str,
+  items: [Item],
+  total: int,
+  attempts: int,
+  remote_id: str,
+  reason: str,
+}
+
+fn states() -> [State] {
+  return [
+    State.Pending, State.Sent, State.Confirmed,
+    State.Rejected, State.Failed, State.Cancelled,
+  ]
+}
+
+fn state_name(state: State) -> str {
+  match state {
+    Pending => return "pending"
+    Sent => return "sent"
+    Confirmed => return "confirmed"
+    Rejected => return "rejected"
+    Failed => return "failed"
+    Cancelled => return "cancelled"
+  }
+}
+
+fn state_named(name: str) -> State? {
+  for state in states() {
+    if state_name(state) == name { return some(state) }
+  }
+  return none
+}
+
+fn is_final(state: State) -> bool {
+  return state == State.Confirmed || state == State.Rejected || state == State.Cancelled
+}
+
+fn is_cancellable(state: State) -> bool {
+  return state == State.Pending || state == State.Failed
+}
+
+fn items_total(items: [Item]) -> int {
+  // The item limits keep every product and the sum far inside 64 bits.
+  var total = 0
+  for item in items { total += item.qty * item.unit }
+  return total
+}
+
+fn is_object(value: json.Json) -> bool {
+  match value {
+    Obj(_) => return true
+    _ => return false
+  }
+}
+
+// The error is plain text without an exit code.
+fn parse_items(raw: json.Json) -> [Item]! {
+  let entries = json.list_at(raw, "") ?? []
+  if entries.len() < 1 || entries.len() > MAX_ITEMS {
+    return err("items must be a list of 1 to {MAX_ITEMS} entries")
+  }
+  var items: [Item] = []
+  for entry in entries {
+    if !is_object(entry) { return err("an item is not an object") }
+    let sku = json.str_at(entry, "sku") ?? ""
+    let qty = json.int_at(entry, "qty") ?? -1
+    let unit = json.int_at(entry, "unit_cents") ?? -1
+    if sku == "" { return err("an item has no sku") }
+    if qty < 1 || qty > MAX_QTY { return err("qty of {sku} is out of range") }
+    if unit < 0 || unit > MAX_UNIT { return err("unit_cents of {sku} is out of range") }
+    items.push(Item(sku: sku, qty: qty, unit: unit))
+  }
+  return ok(items)
+}
+
+// Validate one line of an import file; the error is plain text without an exit code.
+fn parse_line(text: str, config: config.Config) -> Order! {
+  let data = json.parse(text) ?? return err("not valid JSON")
+  if !is_object(data) { return err("not a JSON object") }
+  let id = json.str_at(data, "id") ?? ""
+  if !util.valid_id(id) { return err("missing or malformed id") }
+  let customer = json.str_at(data, "customer") ?? ""
+  if customer == "" { return err("missing customer") }
+  let currency = json.str_at(data, "currency") ?? ""
+  if !util.contains(config.currencies, currency) { return err("currency is not configured") }
+  let items = parse_items(json.at(data, "items") ?? json.Json.Null)?
+  let total = items_total(items)
+  if total > config.max_order_cents { return err("total is above max_order_cents") }
+  return ok(Order(
+    id: id,
+    state: State.Pending,
+    customer: customer,
+    currency: currency,
+    items: items,
+    total: total,
+    attempts: 0,
+    remote_id: "",
+    reason: "",
+  ))
+}
+
+// The JSON value stored in the order's state file.
+fn to_state(order: Order) -> json.Json {
+  var items: [json.Json] = []
+  for item in order.items {
+    items.push(json.Json.Obj([
+      "sku": json.Json.Str(item.sku),
+      "qty": json.Json.Int(item.qty),
+      "unit_cents": json.Json.Int(item.unit),
+    ]))
+  }
+  return json.Json.Obj([
+    "id": json.Json.Str(order.id),
+    "state": json.Json.Str(state_name(order.state)),
+    "customer": json.Json.Str(order.customer),
+    "currency": json.Json.Str(order.currency),
+    "items": json.Json.Arr(items),
+    "total_cents": json.Json.Int(order.total),
+    "attempts": json.Json.Int(order.attempts),
+    "remote_id": json.Json.Str(order.remote_id),
+    "reason": json.Json.Str(order.reason),
+  ])
+}
+
+fn field(data: json.Json, key: str, name: str) -> json.Json! {
+  let value = json.at(data, key) ?? return err(errors.state_error("{name} has no {key}"))
+  return ok(value)
+}
+
+fn text_field(data: json.Json, key: str, name: str) -> str! {
+  match field(data, key, name)? {
+    Str(value) => return ok(value)
+    _ => return err(errors.state_error("{key} in {name} is not a string"))
+  }
+}
+
+// Check the decoded content of a state file and build the order.
+fn from_state(data: json.Json, expected_id: str, config: config.Config) -> Order! {
+  let name = "{expected_id}.json"
+  if !is_object(data) { return err(errors.state_error("{name} is not a JSON object")) }
+  let id = text_field(data, "id", name)?
+  if id != expected_id || !util.valid_id(id) {
+    return err(errors.state_error("{name} holds a different id"))
+  }
+  let state = state_named(text_field(data, "state", name)?) ??
+    return err(errors.state_error("{name} has an unknown state"))
+  let customer = text_field(data, "customer", name)?
+  let currency = text_field(data, "currency", name)?
+  if !util.contains(config.currencies, currency) {
+    return err(errors.state_error("{name} has a currency that is not configured"))
+  }
+  var items: [Item] = []
+  match parse_items(field(data, "items", name)?) {
+    ok(parsed) => items = parsed
+    err(message) => return err(errors.state_error("{name}: {message}"))
+  }
+  let total = items_total(items)
+  if field(data, "total_cents", name)? != json.Json.Int(total) {
+    return err(errors.state_error("{name} has a total that is not the sum of its items"))
+  }
+  let attempts = json.int_at(field(data, "attempts", name)?, "") ?? -1
+  if attempts < 0 { return err(errors.state_error("{name} has a bad attempts count")) }
+  return ok(Order(
+    id: id,
+    state: state,
+    customer: customer,
+    currency: currency,
+    items: items,
+    total: total,
+    attempts: attempts,
+    remote_id: text_field(data, "remote_id", name)?,
+    reason: text_field(data, "reason", name)?,
+  ))
+}
+
+fn api_body(order: Order) -> json.Json {
+  var items: [json.Json] = []
+  for item in order.items {
+    items.push(json.Json.Obj([
+      "sku": json.Json.Str(item.sku),
+      "qty": json.Json.Int(item.qty),
+      "unit_cents": json.Json.Int(item.unit),
+    ]))
+  }
+  return json.Json.Obj([
+    "id": json.Json.Str(order.id),
+    "customer": json.Json.Str(order.customer),
+    "currency": json.Json.Str(order.currency),
+    "total_cents": json.Json.Int(order.total),
+    "items": json.Json.Arr(items),
+  ])
+}
+
+fn idempotency_key(order: Order) -> str {
+  return util.sha256_hex("{order.id}:{order.total}")
+}
+
+fn find(orders: [Order], order_id: str) -> Order? {
+  for order in orders {
+    if order.id == order_id { return some(order) }
+  }
+  return none
+}
+
+const LINE = "{{\"id\": \"A-1\", \"customer\": \"acme\", \"currency\": \"EUR\", \"items\": [{{\"sku\": \"X\", \"qty\": 2, \"unit_cents\": 505}}]}}"
+
+test "parse_line" {
+  let loaded = config.make_config("") ?? panic("refused")
+  let order = parse_line(LINE, loaded) ?? panic("refused")
+  assert order.total == 1010
+  assert order.state == State.Pending
+}
+
+test "parse_line rejects" {
+  let loaded = config.make_config("") ?? panic("refused")
+  let low = config.make_config(", \"max_order_cents\": 1000") ?? panic("refused")
+  for line in ["{{", LINE.replace("EUR", "USD"), LINE.replace("2,", "0,")] {
+    match parse_line(line, loaded) {
+      ok(_) => panic("accepted")
+      err(_) => continue
+    }
+  }
+  match parse_line(LINE, low) {
+    ok(_) => panic("accepted")
+    err(message) => assert message == "total is above max_order_cents"
+  }
+}
+
+test "state round trip" {
+  let loaded = config.make_config("") ?? panic("refused")
+  let order = parse_line(LINE, loaded) ?? panic("refused")
+  let again = from_state(to_state(order), "A-1", loaded) ?? panic("refused")
+  assert again.total == order.total
+  assert again.items[0].sku == "X"
+}
+
+test "state total must match" {
+  let loaded = config.make_config("") ?? panic("refused")
+  let order = parse_line(LINE, loaded) ?? panic("refused")
+  let changed = json.text(to_state(order)).replace("1010", "1")
+  match from_state(json.parse(changed) ?? panic("not JSON"), "A-1", loaded) {
+    ok(_) => panic("accepted")
+    err(message) => assert errors.from_text(message).code == errors.EXIT_STATE
+  }
+}
+
+test "idempotency key" {
+  let loaded = config.make_config("") ?? panic("refused")
+  let order = parse_line(LINE, loaded) ?? panic("refused")
+  assert idempotency_key(order) == util.sha256_hex("A-1:1010")
+}

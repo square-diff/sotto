@@ -1,0 +1,3 @@
+Rust 1.58, edition 2021 (so no `let ... else`, no inline `{x.y}`), with the crates `serde` (derive), `serde_json` and `http_client`. The program is in `project/`, its start file is `src/main.rs`. `./go check` runs `cargo check`, `./go test` runs `cargo test`, `./go run ARGS...` runs the program in the current directory. Everything is built with `--release`, without overflow checks. SHA-256 is in `project/src/sha256.rs`, because no crate for it is at hand.
+
+http_client: `http_client::send(method: &str, url: &str, headers: &[(&str, &str)], body: &str, timeout: Duration) -> Result<Response, String>` with `Response { status: u16, headers: Vec<(String, String)>, body: String }` and `response.header(name) -> Option<&str>`. Any status is `Ok`. Redirects of GET are followed.

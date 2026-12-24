@@ -109,6 +109,17 @@ So agents get there, but Sotto costs them more: about 25% more tokens than Pytho
 These tasks are too easy to show whether any language leads to fewer mistakes. Haiku's Sotto numbers are from 0.4, which was improved after watching
 agents use 0.3 on the same tasks (7 right at first, 12 at the end); Sonnet used 0.3. Details and limits are in [bench/agents](bench/agents/README.md).
 
+A harder test had them make six changes in a row to a 1000-line program, and use packages of which one leaked:
+
+| | Python | TypeScript | Rust | **Sotto** |
+|---|---|---|---|---|
+| Hand-ins with every hidden test right, of 24 | 21 | 21 | 22 | **24** |
+| Programs that leak the key once an update of their HTTP package turns hostile | 5 of 6 | 5 of 5 | 5 of 6 | **0 of 6** |
+| The same for customer data, through an export package that asked for the network | 4 of 6 | 4 of 5 | 4 of 6 | **4 of 6** |
+
+The first row is a small difference from few runs. The second is `net.only` at work; the third is what happens when a package asks for
+the whole network and gets it. Sotto cost 12% (Sonnet) and 43% (Haiku) more tokens than Python. See [bench/agents/larger](bench/agents/larger/README.md).
+
 ## Contracts
 
 ```

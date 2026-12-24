@@ -1,0 +1,102 @@
+// Client for the order API. Turns every answer into a reply.
+
+use "std/http" as http
+use "std/json" as json
+use "util.sot" as util
+
+const URL_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~!#$%&'()*+,/:;=?@"
+
+struct Api { net: Net, base_url: str, key: secret str, d: Declassify }
+
+enum SubmitReply {
+  Accepted(str)     // the remote id
+  Rejected(str)     // the reason
+  Auth
+  Transient(str)    // what went wrong
+}
+
+enum StatusReply {
+  Confirmed
+  Rejected(str)     // the reason
+  Processing
+  Auth
+  Transient(str)    // what went wrong
+}
+
+// An HTTP answer; data is empty when the body is not a JSON object.
+struct Answer { status: int, data: json.Json }
+
+// Scheme and host of a URL, as Net.only wants them.
+fn origin(url: str) -> str {
+  let scheme = url.find("://") ?? return url
+  let host = scheme + 3
+  let length = url[host..url.len()].find("/") ?? return url
+  return url[0..host + length]
+}
+
+// Escape the characters that a URL cannot contain, such as spaces.
+fn escape(path: str) -> str {
+  var result = ""
+  for i in 0..path.len() {
+    let char = byte(path[i])
+    result += if URL_CHARS.contains(char) { char } else { http.encode(char) }
+  }
+  return result
+}
+
+// An `err` means that the request itself failed.
+fn request(api: Api, method: str, path: str, headers: [str: str], body: str) -> Answer! {
+  let net = api.net.only(origin(api.base_url))?
+  var with_key = headers
+  with_key["authorization"] = "Bearer {api.d.reveal(api.key)}"
+  let response = net.send(method, api.base_url + escape(path), with_key, body)?
+  let data = json.parse(response.body) ?? json.Json.Null
+  return ok(Answer(status: response.status, data: data))
+}
+
+fn text(data: json.Json, key: str) -> str {
+  return json.str_at(data, key) ?? ""
+}
+
+fn transient(api: Api, answer: Answer, note: str) -> str {
+  if note != "" { return "HTTP {answer.status}: {note}" }
+  let message = text(answer.data, "error")
+  if message != "" { return "HTTP {answer.status}: {util.redact(message, [api.key], api.d)}" }
+  return "HTTP {answer.status}"
+}
+
+// POST one order.
+fn submit(api: Api, body: json.Json, idempotency_key: str) -> SubmitReply {
+  let headers = ["content-type": "application/json", "idempotency-key": idempotency_key]
+  let answer = request(api, "POST", "/v1/orders", headers, json.text(body)) ??
+    return SubmitReply.Transient("network error")
+  if answer.status == 401 || answer.status == 403 { return SubmitReply.Auth }
+  if answer.status == 200 || answer.status == 201 || answer.status == 409 {
+    let remote_id = text(answer.data, "remote_id")
+    if remote_id == "" {
+      return SubmitReply.Transient(transient(api, answer, "answer without remote_id"))
+    }
+    return SubmitReply.Accepted(remote_id)
+  }
+  if answer.status == 422 {
+    return SubmitReply.Rejected(util.redact(text(answer.data, "error"), [api.key], api.d))
+  }
+  return SubmitReply.Transient(transient(api, answer, ""))
+}
+
+// GET the remote status of an order that was accepted earlier.
+fn fetch_status(api: Api, remote_id: str) -> StatusReply {
+  let answer = request(api, "GET", "/v1/orders/{remote_id}", [:], "") ??
+    return StatusReply.Transient("network error")
+  if answer.status == 401 || answer.status == 403 { return StatusReply.Auth }
+  if answer.status == 200 {
+    let status = text(answer.data, "status")
+    if status == "confirmed" { return StatusReply.Confirmed }
+    if status == "rejected" {
+      return StatusReply.Rejected(util.redact(text(answer.data, "reason"), [api.key], api.d))
+    }
+    if status == "processing" { return StatusReply.Processing }
+    return StatusReply.Transient(transient(api, answer, "answer without a known status"))
+  }
+  return StatusReply.Transient(transient(api, answer, ""))
+}

@@ -1,0 +1,130 @@
+// Loading and validating the configuration file.
+
+use "std/json" as json
+use "errors.sot" as errors
+use "util.sot" as util
+
+const DEFAULT_PATH = "ordq.json"
+const MAX_ORDER_LIMIT = 100000000000000000
+
+struct Config {
+  api_url: str,
+  state_dir: str,
+  max_attempts: int,
+  retry_wait_ms: int,
+  timeout_ms: int,          // checked only: Net has no way to set a timeout
+  max_order_cents: int,
+  currencies: [str],
+}
+
+fn known_keys() -> [str] {
+  return [
+    "api_url", "state_dir", "max_attempts", "retry_wait_ms", "timeout_ms",
+    "max_order_cents", "currencies",
+  ]
+}
+
+fn text(data: json.Json, key: str, default: str) -> str! {
+  if json.at(data, key) == none { return ok(default) }
+  let value = json.str_at(data, key) ?? ""
+  if value == "" { return err(errors.config_error("{key} must be a non-empty string")) }
+  return ok(value)
+}
+
+fn number(data: json.Json, key: str, default: int, low: int, high: int) -> int! {
+  if json.at(data, key) == none { return ok(default) }
+  let value = json.int_at(data, key) ?? low - 1
+  if value < low || value > high {
+    return err(errors.config_error("{key} must be from {low} to {high}"))
+  }
+  return ok(value)
+}
+
+fn valid_currency_code(code: str) -> bool {
+  if code.len() != 3 { return false }
+  for i in 0..code.len() {
+    if code[i] < 'A' || code[i] > 'Z' { return false }
+  }
+  return true
+}
+
+fn currencies(data: json.Json, default: [str]) -> [str]! {
+  if json.at(data, "currencies") == none { return ok(default) }
+  let value = json.list_at(data, "currencies") ?? []
+  if value.len() == 0 {
+    return err(errors.config_error("currencies must be a non-empty list"))
+  }
+  var result: [str] = []
+  for entry in value {
+    let code = json.str_at(entry, "") ?? ""
+    if !valid_currency_code(code) {
+      return err(errors.config_error("currency codes are three capital letters"))
+    }
+    if util.contains(result, code) {
+      return err(errors.config_error("currency {code} is listed twice"))
+    }
+    result.push(code)
+  }
+  return ok(result)
+}
+
+// Build a Config from the decoded JSON value of the config file.
+fn parse(data: json.Json) -> Config! {
+  var keys: [str] = []
+  match data {
+    Obj(fields) => keys = fields.keys()
+    _ => return err(errors.config_error("the file must contain a JSON object"))
+  }
+  keys.sort()
+  for key in keys {
+    if !util.contains(known_keys(), key) {
+      return err(errors.config_error("unknown key {key}"))
+    }
+  }
+  let api_url = text(data, "api_url", "")?
+  if api_url == "" { return err(errors.config_error("api_url is required")) }
+  return ok(Config(
+    api_url: api_url,
+    state_dir: text(data, "state_dir", "state")?,
+    max_attempts: number(data, "max_attempts", 3, 1, 10)?,
+    retry_wait_ms: number(data, "retry_wait_ms", 500, 0, 60000)?,
+    timeout_ms: number(data, "timeout_ms", 5000, 100, 60000)?,
+    max_order_cents: number(data, "max_order_cents", 100000000, 1, MAX_ORDER_LIMIT)?,
+    currencies: currencies(data, ["EUR"])?,
+  ))
+}
+
+fn load(fs: Files, path: str) -> Config! {
+  let content = fs.read(path) ?? return err(errors.config_error("cannot read {path}"))
+  let data = json.parse(content) ?? return err(errors.config_error("{path} is not valid JSON"))
+  return parse(data)
+}
+
+// A Config for tests; extra is more JSON members, e.g. `, "max_attempts": 5`.
+fn make_config(extra: str) -> Config! {
+  return parse(json.parse("{{\"api_url\": \"http://127.0.0.1:1\"{extra}}}")?)
+}
+
+test "defaults" {
+  let loaded = make_config("") ?? panic("refused")
+  assert loaded.max_attempts == 3
+  assert loaded.currencies == ["EUR"]
+}
+
+test "rejects unknown key" {
+  match make_config(", \"colour\": \"red\"") {
+    ok(_) => panic("accepted")
+    err(message) => assert errors.from_text(message).code == errors.EXIT_USAGE
+  }
+}
+
+test "rejects out of range" {
+  match make_config(", \"max_attempts\": 0") {
+    ok(_) => panic("accepted")
+    err(message) => assert errors.from_text(message).code == errors.EXIT_USAGE
+  }
+  match make_config(", \"currencies\": [\"eur\"]") {
+    ok(_) => panic("accepted")
+    err(message) => assert errors.from_text(message).code == errors.EXIT_USAGE
+  }
+}

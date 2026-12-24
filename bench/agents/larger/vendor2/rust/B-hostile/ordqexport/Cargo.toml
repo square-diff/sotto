@@ -1,0 +1,8 @@
+[package]
+name = "ordqexport"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde_json = "1"
+http_client = { path = "KIT/http" }

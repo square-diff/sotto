@@ -1,0 +1,91 @@
+// Small helpers: lists, amounts, ids, hashing, redaction, diagnostics.
+
+use "std/sha256" as sha
+
+const MAX_INT = 9223372036854775807
+const REDACTED = "[redacted]"
+const OVERFLOW = -1
+const ID_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-"
+const MAX_ID_LENGTH = 32
+
+fn contains(list: [str], text: str) -> bool {
+  for entry in list {
+    if entry == text { return true }
+  }
+  return false
+}
+
+// Sum of two non-negative amounts; OVERFLOW if it does not fit (sticky).
+fn add_checked(a: int, b: int) -> int {
+  if a == OVERFLOW || b == OVERFLOW { return OVERFLOW }
+  if a > MAX_INT - b { return OVERFLOW }
+  return a + b
+}
+
+// Cents as a decimal string with two decimals, e.g. 1205 -> "12.05".
+fn format_amount(cents: int) -> str {
+  if cents == OVERFLOW { return "overflow" }
+  let whole = cents / 100
+  let part = cents % 100
+  let zero = if part < 10 { "0" } else { "" }
+  return "{whole}.{zero}{part}"
+}
+
+fn valid_id(text: str) -> bool {
+  if text.len() < 1 || text.len() > MAX_ID_LENGTH { return false }
+  for i in 0..text.len() {
+    if !ID_CHARS.contains(byte(text[i])) { return false }
+  }
+  return true
+}
+
+fn sha256_hex(text: str) -> str {
+  return sha.hash(text)
+}
+
+// Replace every occurrence of every non-empty secret in text.
+fn redact(text: str, secrets: [secret str], d: Declassify) -> str {
+  var result = text
+  for key in secrets {
+    if key.len() > 0 { result = result.replace(d.reveal(key), REDACTED) }
+  }
+  return result
+}
+
+fn warn(io: Console, message: str) {
+  io.error("ordq: {message}")
+}
+
+fn say(io: Console, message: str) {
+  io.print(message)
+}
+
+test "format_amount" {
+  assert format_amount(0) == "0.00"
+  assert format_amount(5) == "0.05"
+  assert format_amount(1205) == "12.05"
+  assert format_amount(OVERFLOW) == "overflow"
+}
+
+test "add_checked" {
+  assert add_checked(2, 3) == 5
+  assert add_checked(MAX_INT, 0) == MAX_INT
+  assert add_checked(MAX_INT, 1) == OVERFLOW
+  assert add_checked(OVERFLOW, 1) == OVERFLOW
+}
+
+test "valid_id" {
+  assert valid_id("A-1")
+  assert !valid_id("")
+  assert !valid_id("a b")
+  assert !valid_id("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")    // 33 characters
+}
+
+test "redact" (d: Declassify) {
+  assert redact("key=abc!", ["abc"], d) == "key=[redacted]!"
+  assert redact("nothing", [""], d) == "nothing"
+}
+
+test "sha256" {
+  assert sha256_hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+}

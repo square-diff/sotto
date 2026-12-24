@@ -1,0 +1,127 @@
+// The state directory: order files, seen ids, journal and lock.
+
+use "std/json" as json
+use "config.sot" as config
+use "errors.sot" as errors
+use "model.sot" as model
+
+const SUFFIX = ".json"
+
+struct Store {
+  fs: Files,
+  orders_dir: str,
+  seen_path: str,
+  journal_path: str,
+  lock_path: str,
+}
+
+fn at(fs: Files, root: str) -> Store {
+  return Store(
+    fs: fs,
+    orders_dir: "{root}/orders",
+    seen_path: "{root}/seen.txt",
+    journal_path: "{root}/journal.log",
+    lock_path: "{root}/lock",
+  )
+}
+
+fn prepare(dir: Store) -> void! {
+  // make_dir creates one level, so go through the path from its start.
+  var path = ""
+  for part in dir.orders_dir.split("/") {
+    path += part
+    if path != "" && !dir.fs.is_dir(path) { dir.fs.make_dir(path)? }
+    path += "/"
+  }
+  return ok()
+}
+
+fn acquire_lock(dir: Store) -> void! {
+  if dir.fs.exists(dir.lock_path) {
+    return err(errors.app_error(errors.EXIT_BUSY, "another command holds {dir.lock_path}"))
+  }
+  return dir.fs.write(dir.lock_path, "locked\n")
+}
+
+fn release_lock(dir: Store) -> void! {
+  if dir.fs.exists(dir.lock_path) { dir.fs.remove(dir.lock_path)? }
+  return ok()
+}
+
+// All orders, checked, sorted by id.
+fn load_orders(dir: Store, config: config.Config) -> [model.Order]! {
+  var names: [str] = []
+  if dir.fs.is_dir(dir.orders_dir) { names = dir.fs.list(dir.orders_dir)? }
+  names.sort()
+  var orders: [model.Order] = []
+  for name in names {
+    if !name.ends_with(SUFFIX) { continue }
+    let text = dir.fs.read("{dir.orders_dir}/{name}")?
+    let data = json.parse(text) ?? return err(errors.state_error("{name} is not valid JSON"))
+    let order_id = name[0..name.len() - SUFFIX.len()]
+    orders.push(model.from_state(data, order_id, config)?)
+  }
+  orders.sort_by(id_before)
+  return ok(orders)
+}
+
+fn save_order(dir: Store, order: model.Order) -> void! {
+  let path = "{dir.orders_dir}/{order.id}{SUFFIX}"
+  return write_atomic(dir.fs, path, json.text(model.to_state(order)) + "\n")
+}
+
+fn remove_order(dir: Store, order_id: str) -> void! {
+  return dir.fs.remove("{dir.orders_dir}/{order_id}{SUFFIX}")
+}
+
+// Change the state of an order, save it and journal the change.
+fn transition(dir: Store, order: mut model.Order, new_state: model.State) -> void! {
+  let old_state = order.state
+  order.state = new_state
+  save_order(dir, order)?
+  return append_journal(dir, order.id, model.state_name(old_state), model.state_name(new_state))
+}
+
+fn load_seen(dir: Store) -> [str]! {
+  return read_lines(dir.fs, dir.seen_path)
+}
+
+fn save_seen(dir: Store, seen: [str]) -> void! {
+  var text = ""
+  for order_id in seen { text += order_id + "\n" }
+  return write_atomic(dir.fs, dir.seen_path, text)
+}
+
+fn read_journal(dir: Store) -> [str]! {
+  return read_lines(dir.fs, dir.journal_path)
+}
+
+fn append_journal(dir: Store, order_id: str, old_state: str, new_state: str) -> void! {
+  let lines = read_journal(dir)?
+  var seq = 1
+  if lines.len() > 0 {
+    let last = lines[lines.len() - 1]
+    seq = (parse_int(last.split(" ")[0]) ?? return err("no number in journal line: {last}")) + 1
+  }
+  return dir.fs.append(dir.journal_path, "{seq} {order_id} {old_state} {new_state}\n")
+}
+
+fn id_before(a: model.Order, b: model.Order) -> bool {
+  return a.id < b.id
+}
+
+// The non-empty lines of a text file; no lines if it does not exist.
+fn read_lines(fs: Files, path: str) -> [str]! {
+  if !fs.exists(path) { return ok([]) }
+  var result: [str] = []
+  for line in fs.read(path)?.split("\n") {
+    if line != "" { result.push(line) }
+  }
+  return ok(result)
+}
+
+fn write_atomic(fs: Files, path: str, text: str) -> void! {
+  let temporary = "{path}.tmp"
+  fs.write(temporary, text)?
+  return fs.rename(temporary, path)
+}
