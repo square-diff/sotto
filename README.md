@@ -15,18 +15,19 @@ fn main(io: Console, env: Env) {
 ```
 
 `main` asks for `Console` and `Env`, so this program can print and read its arguments. It cannot
-open a file, and neither can any module it imports. You can tell from one line.
+open a file or a connection, and neither can any module it imports. You can tell from one line.
 
 - **For agents.** `sotto guide` prints the whole language on one page. The compiler reports every
   error at once, with the fix in the message, and speaks JSON with `--json`.
-- **For the person running the agent.** `sotto run --allow Console,Files=./data task.sot` refuses
-  code that asks for more, and confines its files to one directory. `sotto audit` lists every place
+- **For the person running the agent.** `sotto run --allow Console,Files=./data,Net=api.example.com task.sot`
+  refuses code that asks for more, and confines it to one directory and one host. `sotto audit` lists every place
   a program touches the outside world.
 - **Reliable.** No null, no exceptions, no ignored errors. Overflow and bad indexes stop the
   program and say where. Tests live next to the code.
 - **Secure.** Memory safe, with no `unsafe` and no calls into C.
 - **Private.** A `secret` value cannot be printed, branched on or stored in public data. Only code
-  that was handed `Declassify` can reveal it. The compiler and its programs send nothing anywhere.
+  that was handed `Declassify` can reveal it. The compiler sends nothing anywhere, and a program
+  only if its `main` takes `Net`.
 - **Fast.** Compiles to C and then to machine code, with no garbage collector.
 
 ## Install
@@ -39,6 +40,20 @@ sotto run examples/hello.sot
 ```
 
 Tested on macOS (arm64) and Debian Linux (arm64, gcc 12).
+
+## Talking to an API
+
+```
+fn stars(github: Net, repo: str) -> int! {
+  let r = github.get("https://api.github.com/repos/{repo}")?
+  if r.status != 200 { return err("GitHub said {r.status} for {repo}") }
+  return json.int_at(json.parse(r.body)?, "stargazers_count")
+}
+```
+
+`main` makes that `Net` from its own, with `only("api.github.com")` and `with_header("authorization",
+"Bearer {token}", d)`. So `stars` is signed in, can reach nothing but GitHub, and has no way to read the
+token. The whole program is in [examples/github.sot](examples/github.sot).
 
 ## Speed
 
@@ -111,13 +126,14 @@ Most of the rest were in helper functions that the contracts themselves rely on.
 
 ## Limits
 
-Version 0.2 is new and has had no outside security review. Do not rely on it alone to contain
+Version 0.3 is new and has had no outside security review. Do not rely on it alone to contain
 hostile code or to protect real keys.
 
-- No generics, closures, threads, networking or package manager yet.
-- The kernel sandbox behind the language rules works on macOS only.
+- No generics, closures, threads, HTTP server or package manager yet.
+- The kernel sandbox behind the language rules works on macOS only, and does not know host names.
+- HTTP needs the system's libcurl, which macOS and most Linux systems have.
 - A mistake in the prover would remove a check that was needed. Two such mistakes were found and fixed
-  while testing 0.2. `--doubt` keeps every check, for tests or for code that matters more than speed.
+  in 0.2. `--doubt` keeps every check, for tests or for code that matters more than speed.
 - Constant-time code depends on the C compiler. The runtime hides secret values from the
   optimizer, but no tool has verified the machine code.
 - Secrets are wiped from the heap, not from registers or the stack.

@@ -1,0 +1,383 @@
+// JSON values, their text, and ways to reach into them.
+
+enum Json { Null, Bool(bool), Int(int), Num(float), Str(str), Arr([Json]), Obj([str: Json]) }
+
+const DEPTH = 200    // deeper input is refused, so hostile input cannot use up the stack
+
+// ---- reading
+
+fn parse(s: str) -> Json! {
+  var at = 0
+  let v = value(s, mut at, 0)?
+  space(s, mut at)
+  if at < s.len() { return bad(s, at) }
+  return ok(v)
+}
+
+fn bad(s: str, at: int) -> Json! {
+  if at >= s.len() { return err("JSON ends too early") }
+  return err("bad JSON at byte {at}")
+}
+
+fn space(s: str, at: mut int) {
+  while at < s.len() && (s[at] == ' ' || s[at] == '\n' || s[at] == '\r' || s[at] == '\t') { at += 1 }
+}
+
+// Steps over `c` if it is next.
+fn take(s: str, at: mut int, c: int) -> bool {
+  if at < s.len() && s[at] == c {
+    at += 1
+    return true
+  }
+  return false
+}
+
+fn value(s: str, at: mut int, depth: int) -> Json! {
+  if depth > DEPTH { return err("JSON is nested too deeply") }
+  space(s, mut at)
+  if at >= s.len() { return bad(s, at) }
+  let c = s[at]
+  if c == '"' {
+    let v = string(s, mut at)?
+    return ok(Json.Str(v))
+  }
+  if c == '-' || c >= '0' && c <= '9' { return number(s, mut at) }
+  if c == '[' {
+    at += 1
+    var all: [Json] = []
+    space(s, mut at)
+    let empty = take(s, mut at, ']')
+    if empty { return ok(Json.Arr(all)) }
+    while true {
+      let v = value(s, mut at, depth + 1)?
+      all.push(v)
+      space(s, mut at)
+      let more = take(s, mut at, ',')
+      if !more { break }
+    }
+    let closed = take(s, mut at, ']')
+    if !closed { return bad(s, at) }
+    return ok(Json.Arr(all))
+  }
+  if c == '{' {
+    at += 1
+    var all: [str: Json] = [:]
+    space(s, mut at)
+    let empty = take(s, mut at, '}')
+    if empty { return ok(Json.Obj(all)) }
+    while true {
+      space(s, mut at)
+      if at >= s.len() || s[at] != '"' { return bad(s, at) }
+      let key = string(s, mut at)?
+      space(s, mut at)
+      let colon = take(s, mut at, ':')
+      if !colon { return bad(s, at) }
+      let v = value(s, mut at, depth + 1)?
+      all[key] = v
+      space(s, mut at)
+      let more = take(s, mut at, ',')
+      if !more { break }
+    }
+    let closed = take(s, mut at, '}')
+    if !closed { return bad(s, at) }
+    return ok(Json.Obj(all))
+  }
+  let t = word(s, mut at, "true")
+  if t { return ok(Json.Bool(true)) }
+  let f = word(s, mut at, "false")
+  if f { return ok(Json.Bool(false)) }
+  let n = word(s, mut at, "null")
+  if n { return ok(Json.Null) }
+  return bad(s, at)
+}
+
+fn word(s: str, at: mut int, w: str) -> bool {
+  if s.len() - at < w.len() || s[at..at + w.len()] != w { return false }
+  at += w.len()
+  return true
+}
+
+fn digits(s: str, at: mut int) -> bool {
+  let from = at
+  while at < s.len() && s[at] >= '0' && s[at] <= '9' { at += 1 }
+  return at > from
+}
+
+fn number(s: str, at: mut int) -> Json! {
+  let from = at
+  let _ = take(s, mut at, '-')
+  let zero = take(s, mut at, '0')
+  if !zero {
+    let some_digits = digits(s, mut at)
+    if !some_digits { return bad(s, at) }
+  }
+  var whole = true
+  let dot = take(s, mut at, '.')
+  if dot {
+    whole = false
+    let some_digits = digits(s, mut at)
+    if !some_digits { return bad(s, at) }
+  }
+  if at < s.len() && (s[at] == 'e' || s[at] == 'E') {
+    whole = false
+    at += 1
+    if at < s.len() && (s[at] == '+' || s[at] == '-') { at += 1 }
+    let some_digits = digits(s, mut at)
+    if !some_digits { return bad(s, at) }
+  }
+  let text = s[from..at]
+  if whole {
+    match parse_int(text) {
+      some(n) => return ok(Json.Int(n))
+      none => { }    // too large for an `int`
+    }
+  }
+  return ok(Json.Num(parse_float(text) ?? return err("number out of range in JSON at byte {from}")))
+}
+
+fn hex4(s: str, at: mut int) -> int! {
+  if s.len() - at < 4 { return err("JSON ends too early") }
+  var n = 0
+  for _ in 0..4 {
+    let c = s[at]
+    var d = 0
+    if c >= '0' && c <= '9' {
+      d = c - '0'
+    } else if c >= 'a' && c <= 'f' {
+      d = c - 'a' + 10
+    } else if c >= 'A' && c <= 'F' {
+      d = c - 'A' + 10
+    } else {
+      return err("bad JSON at byte {at}")
+    }
+    n = n * 16 + d
+    at += 1
+  }
+  return ok(n)
+}
+
+fn utf8(c: int) -> str {
+  if c < 0x80 { return byte(c) }
+  if c < 0x800 { return byte(0xc0 | c >> 6) + byte(0x80 | c & 63) }
+  if c < 0x10000 { return byte(0xe0 | c >> 12) + byte(0x80 | c >> 6 & 63) + byte(0x80 | c & 63) }
+  return byte(0xf0 | c >> 18) + byte(0x80 | c >> 12 & 63) + byte(0x80 | c >> 6 & 63) + byte(0x80 | c & 63)
+}
+
+// `s[at]` is the opening quote.
+fn string(s: str, at: mut int) -> str! {
+  at += 1
+  var out = ""
+  var from = at
+  while at < s.len() {
+    let c = s[at]
+    if c == '"' {
+      out += s[from..at]
+      at += 1
+      return ok(out)
+    }
+    if c < 32 { return err("bad JSON at byte {at}") }
+    at += 1
+    if c != '\\' { continue }
+    out += s[from..at - 1]
+    if at >= s.len() { break }
+    let e = s[at]
+    at += 1
+    if e == '"' || e == '\\' || e == '/' {
+      out += byte(e)
+    } else if e == 'n' {
+      out += "\n"
+    } else if e == 't' {
+      out += "\t"
+    } else if e == 'r' {
+      out += "\r"
+    } else if e == 'b' {
+      out += byte(8)
+    } else if e == 'f' {
+      out += byte(12)
+    } else if e == 'u' {
+      var c1 = hex4(s, mut at)?
+      if c1 >= 0xd800 && c1 < 0xdc00 && s.len() - at >= 6 && s[at] == '\\' && s[at + 1] == 'u' {
+        var next = at + 2
+        let c2 = hex4(s, mut next)?
+        if c2 >= 0xdc00 && c2 < 0xe000 {
+          c1 = 0x10000 + (c1 - 0xd800) * 1024 + (c2 - 0xdc00)
+          at = next
+        }
+      }
+      if c1 >= 0xd800 && c1 < 0xe000 { c1 = 0xfffd }    // half of a pair
+      out += utf8(c1)
+    } else {
+      return err("bad JSON at byte {at - 1}")
+    }
+    from = at
+  }
+  return err("JSON ends too early")
+}
+
+// ---- writing
+
+fn text(j: Json) -> str {
+  var out = ""
+  write(j, mut out)
+  return out
+}
+
+fn write(j: Json, out: mut str) {
+  match j {
+    Null => out += "null"
+    Bool(b) => out += str(b)
+    Int(n) => out += str(n)
+    Num(x) => {
+      // JSON has no way to write these.
+      if x != x || x - x != 0.0 { out += "null" } else { out += str(x) }
+    }
+    Str(s) => out += quote(s)
+    Arr(all) => {
+      out += "["
+      for i in 0..all.len() {
+        if i > 0 { out += "," }
+        write(all[i], mut out)
+      }
+      out += "]"
+    }
+    Obj(all) => {
+      out += "{{"
+      var first = true
+      for k, v in all {
+        if !first { out += "," }
+        first = false
+        out += quote(k) + ":"
+        write(v, mut out)
+      }
+      out += "}}"
+    }
+  }
+}
+
+// A string with its quotes and escapes.
+fn quote(s: str) -> str {
+  let hex = "0123456789abcdef"
+  var out = "\""
+  var from = 0
+  for i in 0..s.len() {
+    let c = s[i]
+    if c >= 32 && c != '"' && c != '\\' { continue }
+    out += s[from..i]
+    from = i + 1
+    if c == '"' {
+      out += "\\\""
+    } else if c == '\\' {
+      out += "\\\\"
+    } else if c == '\n' {
+      out += "\\n"
+    } else if c == '\t' {
+      out += "\\t"
+    } else if c == '\r' {
+      out += "\\r"
+    } else {
+      out += "\\u00" + hex[c / 16..c / 16 + 1] + hex[c % 16..c % 16 + 1]
+    }
+  }
+  return out + s[from..] + "\""
+}
+
+// ---- reaching in: a path is names and indexes with dots between them, like `items.0.name`
+
+fn at(j: Json, path: str) -> Json? {
+  if path == "" { return some(j) }
+  var here = j
+  for part in path.split(".") {
+    var next: Json? = none
+    match here {
+      Obj(all) => next = all[part]
+      Arr(all) => {
+        let i = parse_int(part) ?? return none
+        if i < 0 || i >= all.len() { return none }
+        next = some(all[i])
+      }
+      _ => return none
+    }
+    here = next?
+  }
+  return some(here)
+}
+
+fn str_at(j: Json, path: str) -> str! {
+  match at(j, path) ?? return err("JSON has nothing at `{path}`") {
+    Str(s) => return ok(s)
+    _ => return err("JSON at `{path}` is not a string")
+  }
+}
+
+fn int_at(j: Json, path: str) -> int! {
+  match at(j, path) ?? return err("JSON has nothing at `{path}`") {
+    Int(n) => return ok(n)
+    _ => return err("JSON at `{path}` is not a whole number")
+  }
+}
+
+fn float_at(j: Json, path: str) -> float! {
+  match at(j, path) ?? return err("JSON has nothing at `{path}`") {
+    Num(x) => return ok(x)
+    Int(n) => return ok(float(n))
+    _ => return err("JSON at `{path}` is not a number")
+  }
+}
+
+fn bool_at(j: Json, path: str) -> bool! {
+  match at(j, path) ?? return err("JSON has nothing at `{path}`") {
+    Bool(b) => return ok(b)
+    _ => return err("JSON at `{path}` is not true or false")
+  }
+}
+
+fn list_at(j: Json, path: str) -> [Json]! {
+  match at(j, path) ?? return err("JSON has nothing at `{path}`") {
+    Arr(all) => return ok(all)
+    _ => return err("JSON at `{path}` is not a list")
+  }
+}
+
+test "round trip" {
+  for s in ["null", "true", "false", "0", "-12", "1.5", "\"\"", "[]", "{{}}", "[1,[2,[]],{{\"a\":null}}]", "\"a\\n\\\"\\\\\\u0001é\""] {
+    assert text(parse(s) ?? panic("no parse: {s}")) == s
+  }
+}
+test "forms" {
+  assert text(parse(" [ 1 , 2.50 , 1e2 , -0 ] ") ?? Json.Null) == "[1,2.5,100.0,0]"
+  assert (str_at(parse("\"\\u00e9\\ud83d\\ude00\\/\"") ?? Json.Null, "") ?? "") == "é😀/"
+  assert (str_at(parse("\"\\ud83dx\\ude00\"") ?? Json.Null, "") ?? "") == "\xef\xbf\xbdx\xef\xbf\xbd"
+  assert text(parse("123456789012345678901234567890") ?? Json.Null) == "1.2345678901234568e+29"
+  assert text(parse("{{\"a\":1,\"a\":2}}") ?? Json.Null) == "{{\"a\":2}}"
+  assert text(Json.Num(1.0 / 0.0)) == "null"
+}
+test "refused" {
+  for s in ["", " ", "nul", "01", "1.", ".5", "+1", "1e", "-", "[1,]", "[1", "[,1]", "{{\"a\"}}", "{{\"a\":}}", "{{a:1}}", "{{\"a\":1,}}", "\"", "\"\\", "\"\\x\"", "\"\\u12\"", "\"\\u12g4\"", "\"\n\"", "1 2", "[1]]", "1e999", "'a'", "NaN"] {
+    match parse(s) {
+      ok(j) => panic("took {s} as {text(j)}")
+      err(_) => { }
+    }
+  }
+}
+test "deep input is an error, not a crash" {
+  var s = ""
+  for _ in 0..100000 { s += "[" }
+  match parse(s) {
+    ok(_) => panic("took it")
+    err(e) => { assert e.contains("deeply") }
+  }
+}
+test "paths" {
+  let j = parse("{{\"user\":{{\"name\":\"Ada\",\"tags\":[\"x\",{{\"n\":7}}],\"on\":true,\"w\":2}}}}") ?? Json.Null
+  assert (str_at(j, "user.name") ?? "") == "Ada"
+  assert (int_at(j, "user.tags.1.n") ?? 0) == 7
+  assert bool_at(j, "user.on") ?? false
+  assert (float_at(j, "user.w") ?? 0.0) == 2.0
+  assert (list_at(j, "user.tags") ?? []).len() == 2
+  assert at(j, "user.tags.2") == none
+  assert at(j, "user.name.x") == none
+  match str_at(j, "user.age") {
+    ok(_) => panic("took it")
+    err(e) => { assert e == "JSON has nothing at `user.age`" }
+  }
+}

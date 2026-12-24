@@ -1,4 +1,4 @@
-# Sotto language reference, version 0.2
+# Sotto language reference, version 0.3
 
 Sotto is a small, statically typed language that compiles to native code. It is meant for code
 that agents write and experienced developers review: the syntax is familiar, there is one way to
@@ -216,6 +216,7 @@ fn main(io: Console, fs: Files) -> void! { ... }
 |---|---|
 | `Console` | `print(s)` adds a newline, `write(s)`, `error(s)` to stderr with a newline, `read_line() -> str?` without the newline, `read_secret() -> secret str?` with terminal echo off |
 | `Files` | `read(p) -> str!`, `read_secret(p) -> secret str!`, `write(p, s) -> void!`, `append(p, s) -> void!`, `remove(p) -> void!` (files only), `make_dir(p) -> void!`, `exists(p) -> bool`, `list(p) -> [str]!` sorted bare names, `only(dir) -> Files!`, `readonly() -> Files` |
+| `Net` | `get(url) -> Response!`, `send(method, url, headers, body) -> Response!`, `only(host) -> Net!`, `with_header(name, value, d) -> Net!` |
 | `Env` | `args() -> [str]` without the program name, `get(name) -> str?`, `secret(name) -> secret str?` |
 | `Clock` | `now() -> int` Unix time in ms, `ticks() -> int` monotonic ns |
 | `Random` | `int(lo, hi) -> int` with both ends included, `bytes(n) -> secret str`; from the operating system's secure generator |
@@ -223,7 +224,24 @@ fn main(io: Console, fs: Files) -> void! { ... }
 
 `fs.only(dir)` gives a `Files` whose paths are relative to `dir` and cannot leave it. The directory is opened once; each path is then resolved beneath it one component at a time, and absolute paths, `..` components and symbolic links are refused, so there is nothing to race. `dir` itself follows the rules of the `Files` it came from. `readonly()` refuses `write`, `append`, `remove` and `make_dir`. Neither can be undone. A path containing a zero byte is always an error. `exists` is false for a refused path.
 
-On macOS the program also asks the kernel to enforce this at startup: no network connections or new processes ever, and no file access unless `main` takes `Files` (with `--allow Files=dir`, only inside `dir`). If the program already runs in a sandbox, that one stays in force instead. On other systems only the language rules apply.
+### Network
+
+`Net` makes HTTP requests. `send` takes the method (`GET HEAD POST PUT PATCH DELETE OPTIONS`), a full URL, headers as `[str: str]` and a body; `get(url)` is short for the common case. Both give `Response { status: int, headers: [str: str], body: str }`, a type that is known in every module unless the module defines its own. Header names are in lower case, and a repeated header is joined with `, `. A response with any status is `ok`.
+
+- URLs must be `https`. Plain `http` works only to `localhost`, `127.0.0.1` and `[::1]`, or to an origin that was named with `http://`. A user name or password in a URL is refused.
+- `only(host)` gives a `Net` that talks to one origin: scheme, host and port. `api.example.com` stands for `https://api.example.com:443`. It can only narrow. `--allow Net=host` does the same for the whole program, and may be given for several hosts: `Net=a.com,Net=b.com`. The names are compared exactly; subdomains are other hosts. The limit is on names, not addresses: whoever controls the name decides which machine answers.
+- `with_header(name, value, d)` gives a `Net` that adds a header to every request. The value may be secret, and no method gives it back. It takes a `Declassify` because the value leaves the program, and works only on a `Net` with a single origin that is `https` or this machine. That host sees the value and could repeat it in a response, which is public.
+- `GET` and `HEAD` follow up to 10 redirects, each checked against the same limits, and never from `https` to `http`. `authorization` and `cookie` headers given to `send` are not passed on to another origin. Other methods return the redirect as it is.
+- `host`, `content-length`, `transfer-encoding`, `connection`, `expect`, `upgrade`, `te`, `trailer` and `proxy-…` cannot be set, and no header can hold a line break.
+- Certificates are always checked, with TLS 1.2 or later. There is no way to turn that off.
+- A request fails after 20 seconds without a connection, after 5 minutes in total, or when the response is over 100 MB unpacked. There are no cookies. The proxy variables that curl reads, such as `https_proxy`, work, except for this machine.
+- Requests are made by the system's libcurl (7.63 or later), which is loaded when a program with `Net` starts. Without it every request is an `err`. libcurl keeps its own copies of what it sends, which are not wiped.
+
+`std/http` has `encode(s) -> str`, which makes text safe as one part of a URL. `std/json` has `parse`, `text`, `quote`, `at`, `str_at`, `int_at`, `float_at`, `bool_at` and `list_at`. A whole number that does not fit an `int` becomes a `Num`. The last of two equal keys wins. Input nested over 200 deep is refused.
+
+### The kernel
+
+On macOS the program also asks the kernel to enforce this at startup: no new processes ever, no network connections unless `main` takes `Net`, and no file access unless `main` takes `Files` (with `--allow Files=dir`, only inside `dir`). It does not know about host names, so limits on hosts are kept by the runtime alone. If the program already runs in a sandbox, that one stays in force instead. On other systems only the language rules apply.
 
 ## 9. Secrets
 
@@ -253,10 +271,10 @@ sotto emit file.sot       // print the generated C
 sotto guide               // the language on one page
 ```
 
-Options go before the file. `--json` prints errors, test results, proofs and audits as one JSON object. `--doubt`, for `run`, `build`, `test` and `emit`, keeps the proved checks too, and says `the prover was wrong` if one of them fails. `--allow Console,Files=dir` makes `run`, `build`, `check` and `audit` refuse a program whose `main` asks for any other capability; `Files=dir` also confines `Files` to that directory. Use it to run code you have not read.
+Options go before the file. `--json` prints errors, test results, proofs and audits as one JSON object. `--doubt`, for `run`, `build`, `test` and `emit`, keeps the proved checks too, and says `the prover was wrong` if one of them fails. `--allow Console,Files=dir` makes `run`, `build`, `check` and `audit` refuse a program whose `main` asks for any other capability; `Files=dir` also confines `Files` to that directory, and `Net=host` limits `Net` to that host. Use it to run code you have not read.
 
 Compile errors look like `file:line:col: error: message` and exit with 1. Independent errors are all reported in one go.
 
-## 12. Not in 0.2
+## 12. Not in 0.3
 
-Generics, closures, methods on your own types, threads, networking, private module members, a package manager.
+Generics, closures, methods on your own types, threads, HTTP servers and other network protocols, private module members, a package manager.

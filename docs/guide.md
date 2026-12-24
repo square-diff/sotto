@@ -48,8 +48,8 @@ test "secrets can be tested" (d: Declassify) { assert d.reveal(sha.hex("abc")).s
 
 ## Rules that differ
 
-- **No global I/O.** `main` receives capabilities as parameters (any of `Console Files Env Clock
-  Random Declassify`, each once). Pass them on to functions that need them. Ask only for those you use.
+- **No global I/O.** `main` receives capabilities as parameters (any of `Console Files Net Env
+  Clock Random Declassify`, each once). Pass them on to functions that need them. Ask only for those you use.
 - `let` is fixed, `var` can change. There is no `let mut`. Parameters are fixed: copy to a `var`,
   or take `x: mut T` and call with `f(mut x)`.
 - Everything is a value. `var b = a` is a copy, made lazily, so it is cheap.
@@ -61,6 +61,7 @@ test "secrets can be tested" (d: Declassify) { assert d.reveal(sha.hex("abc")).s
 - `xs.push(v)`, `xs.pop()`, `xs.sort()`, `m.remove(k)` and `f(mut x)` must stand alone: a whole
   statement, or the whole right side of `let`, `=`, `return` or `match` (a trailing `?` or `??` is fine), never inside a larger expression.
 - Results and other values (except from `pop` and `remove`) cannot be ignored: `f()?`, `match`, `f() ?? ...`, or `let _ = f()`.
+- `??` binds loosest of all: write `(m[k] ?? 0) + 1` and `(x ?? "") == "a"`.
 - `a ?? b`: `b` may be `return ...`, `break`, `continue` or `panic("...")`. On a `T!` it drops the error; use `match` to see it.
 - `?` returns early: results in functions returning `U!`, optionals in functions returning `U?`.
 - No int/float mixing: `float(n)`, `int(x)`. Overflow, bad index, division by zero stop the program.
@@ -133,12 +134,44 @@ byte(n) -> str abs min max sqrt floor ceil sin cos ln exp pow(a, b) select panic
 | `[K: V]` | `len()`, `has(k)`, `keys() -> [K]`, `remove(k) -> V?`, insertion order; `K` is `int` or `str` |
 | `Console` | `print(s) write(s) error(s) read_line() -> str? read_secret() -> secret str?` |
 | `Files` | `read(p) -> str!`, `read_secret(p) -> secret str!`, `write(p, s)`, `append(p, s)`, `remove(p)`, `make_dir(p)` (all `void!`), `exists(p) -> bool`, `list(p) -> [str]!`, `only(dir) -> Files!`, `readonly() -> Files` |
+| `Net` | `get(url) -> Response!`, `send(method, url, headers: [str: str], body: str) -> Response!`, `only(host) -> Net!`, `with_header(name, value: secret str, d: Declassify) -> Net!` |
 | `Env` | `args() -> [str]` (no program name), `get(name) -> str?`, `secret(name) -> secret str?` |
 | `Clock` | `now() -> int` Unix ms, `ticks() -> int` ns |
 | `Random` | `int(lo, hi) -> int` both included, `bytes(n) -> secret str` |
 | `Declassify` | `reveal(x)`: `secret T` to `T` |
 
 `std/sha256`: `sha256(secret str) -> secret str` (32 raw bytes), `hmac(key, data) -> secret str`, `hex(secret str) -> secret str`
+
+## HTTP and JSON
+
+```
+use "std/json" as json
+use "std/http" as http                 // only for http.encode
+
+fn ask(api: Net, name: str) -> str! {
+  let body = "{{\"name\": {json.quote(name)}}}"
+  let r = api.send("POST", "https://api.example.com/users?q={http.encode(name)}", ["content-type": "application/json"], body)?
+  if r.status != 200 { return err("status {r.status}: {r.body}") }
+  let j = json.parse(r.body)?
+  return json.str_at(j, "items.0.name")
+}
+
+fn main(io: Console, env: Env, net: Net, d: Declassify) -> void! {
+  let key = env.secret("API_KEY") ?? return err("set API_KEY")
+  let api = net.only("api.example.com")?.with_header("authorization", "Bearer {key}", d)?
+  io.print(ask(api, "Ada")?)
+  return ok()
+}
+```
+
+- `struct Response { status: int, headers: [str: str], body: str }` needs no `use`. Header names are in lower case.
+- Any status is `ok`, 404 included: check `r.status`. `err` means that no complete response came.
+- `only(host)` limits a `Net` for good, redirects included. A host is `api.example.com`, or `http://localhost:8080` with its scheme and port.
+  URLs must be `https`, except to this machine or to a host named with `http://`.
+- `with_header` puts a key on every request without showing it to the code that gets the `Net`. It needs a `Net` with one host.
+- `std/json`: `parse(s) -> Json!`, `text(j) -> str`, `quote(s) -> str` with quotes and escapes, `at(j, path) -> Json?`, and
+  `str_at int_at float_at bool_at list_at(j, path) -> T!`. A path is like `items.0.name`; `""` is `j` itself.
+  `enum Json { Null, Bool(bool), Int(int), Num(float), Str(str), Arr([Json]), Obj([str: Json]) }`, written `json.Json.Int(1)`.
 
 ## Secrets
 
@@ -156,4 +189,4 @@ fn check(given: secret str, want: secret str, d: Declassify) -> bool {
 ## Commands
 
 `sotto check f.sot` (all errors at once), `sotto run f.sot args`, `sotto test f.sot`,
-`sotto build f.sot -o out`, `sotto prove f.sot`, `sotto audit f.sot`. Before the file: `--json`, `--allow Console,Files=dir`.
+`sotto build f.sot -o out`, `sotto prove f.sot`, `sotto audit f.sot`. Before the file: `--json`, `--allow Console,Files=dir,Net=host`.

@@ -1,0 +1,5 @@
+// error: unknown name `net`
+fn main(io: Console) -> void! {
+  io.print((net.get("https://example.com/")?).body)
+  return ok()
+}

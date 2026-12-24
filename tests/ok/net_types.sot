@@ -1,0 +1,25 @@
+// A program's own `Response` wins over the built-in one, and `Net` can be stored and passed on.
+use "std/http" as http
+use "std/json" as json
+struct Response { mine: int }
+struct Client { net: Net, base: str }
+
+fn page(c: Client, name: str) -> http.Response! { return c.net.get("{c.base}/{http.encode(name)}") }
+
+fn main(io: Console, net: Net) -> void! {
+  let r = Response(mine: 3)
+  let all = [net, net.only("example.com")?]
+  let c = Client(net: all[1], base: "http://127.0.0.1:1")
+  match page(c, "a b") {
+    ok(_) => io.print("bad")
+    err(e) => io.print(e)
+  }
+  match all[1].only("other.com") {
+    ok(_) => io.print("bad")
+    err(e) => io.print(e)
+  }
+  let j = json.Json.Obj(["n": json.Json.Int(r.mine), "s": json.Json.Str("a\"b")])
+  io.print(json.text(j))
+  io.print("{all.len()} {json.str_at(json.parse(json.text(j))?, "s")?}")
+  return ok()
+}

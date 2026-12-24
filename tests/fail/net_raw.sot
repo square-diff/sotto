@@ -1,0 +1,5 @@
+// error: `Net` has no method `raw`
+fn main(net: Net) -> void! {
+  let _ = net.raw("GET", "https://example.com/", [], "")?
+  return ok()
+}

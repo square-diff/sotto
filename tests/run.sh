@@ -15,6 +15,7 @@ if [ "$1" != --one ]; then
   bad=$(echo "$out" | grep -c '^FAIL')
   echo "$(($# - bad)) of $# passed"
   [ -z "$all" ] || python3 tests/cli.py || bad=1
+  [ -z "$all" ] || python3 tests/net.py || bad=1
   [ "$bad" = 0 ]
   exit
 fi

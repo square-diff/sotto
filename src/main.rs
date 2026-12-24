@@ -2,7 +2,7 @@ mod gen;
 mod prove;
 mod syntax;
 
-use gen::{Cap, Module, Output, CAPS};
+use gen::{Cap, Limits, Module, Output, CAPS};
 use std::collections::HashMap;
 use std::io::Write;
 use std::os::unix::{fs::DirBuilderExt, process::ExitStatusExt};
@@ -17,7 +17,7 @@ const SIGINT: i32 = 2;
 const SIG_IGN: usize = 1;
 
 const USAGE: &str = "\
-Sotto 0.2.0
+Sotto 0.3.0
 
   sotto run file.sot [args]       compile and run
   sotto build file.sot [-o out]   compile to a program
@@ -30,13 +30,14 @@ Sotto 0.2.0
 
 Options, before the file:
   --allow Console,Files=dir       refuse a program that asks for anything else;
-                                  `Files=dir` confines it to that directory
+                                  `Files=dir` confines it to that directory, and
+                                  `Net=host` to that host; give more with commas
   --doubt                         keep the checks that were proved, in case the
                                   prover is wrong
   --json                          errors, tests, proofs and audits as JSON
 ";
 
-const STD: &[(&str, &str)] = &[("std/sha256", include_str!("../std/sha256.sot"))];
+const STD: &[(&str, &str)] = &[("std/json", include_str!("../std/json.sot")), (gen::HTTP, include_str!("../std/http.sot")), ("std/sha256", include_str!("../std/sha256.sot"))];
 
 #[derive(Default)]
 struct Sources {
@@ -165,7 +166,7 @@ fn cc(c: &str, out: &Path) {
         // Large frames must touch every page, so they cannot jump over the guard page. On by default on macOS.
         cmd.arg("-fstack-clash-protection");
     }
-    cmd.args(["-x", "c", "-", "-o"]).arg(out).arg("-lm").stdin(Stdio::piped());
+    cmd.args(["-x", "c", "-", "-o"]).arg(out).args(["-lm", "-ldl"]).stdin(Stdio::piped());
     let mut child = cmd.spawn().unwrap_or_else(|e| die(format!("cannot run the C compiler `cc`: {}", e)));
     // A failed write means cc stopped early; its exit status tells the rest.
     let _ = child.stdin.take().unwrap().write_all(c.as_bytes());
@@ -187,14 +188,14 @@ fn temp_dir() -> PathBuf {
 
 struct Options {
     json: bool,
-    /// Allowed capabilities, and a directory for `Files`.
-    allow: Option<(Vec<Cap>, Option<String>)>,
+    allow: Option<Vec<Cap>>,
+    limits: Limits,
     /// Keep the checks that were proved, and report a proved one that fails.
     doubt: bool,
 }
 
-fn parse_allow(list: &str) -> (Vec<Cap>, Option<String>) {
-    let (mut caps, mut dir) = (vec![], None);
+fn parse_allow(list: &str) -> (Vec<Cap>, Limits) {
+    let (mut caps, mut limits) = (vec![], Limits::default());
     for part in list.split(',').filter(|p| !p.is_empty()) {
         let (name, d) = match part.split_once('=') {
             Some((n, d)) => (n, Some(d)),
@@ -204,18 +205,23 @@ fn parse_allow(list: &str) -> (Vec<Cap>, Option<String>) {
             Some(c) => *c,
             None => die(format!("--allow: no capability `{}`; there is {:?}", name, CAPS)),
         };
-        if let Some(d) = d {
-            if cap != Cap::Files {
-                die("--allow: only `Files` takes a directory");
+        match d {
+            // `Net,Net=host` would read as a limit, but be none.
+            _ if cap == Cap::Net && caps.contains(&cap) && d.is_some() == limits.hosts.is_empty() => {
+                die("--allow: give either `Net` or `Net=host`, not both")
             }
-            match std::fs::canonicalize(d) {
-                Ok(p) if p.is_dir() => dir = Some(p.into_os_string().into_string().unwrap_or_else(|_| die("--allow: directory name is not UTF-8"))),
+            Some("") => die(format!("--allow: `{}=` needs a value", name)),
+            None => {}
+            Some(d) if cap == Cap::Net => limits.hosts.push(d.to_string()),
+            Some(d) if cap == Cap::Files => match std::fs::canonicalize(d) {
+                Ok(p) if p.is_dir() => limits.files = Some(p.into_os_string().into_string().unwrap_or_else(|_| die("--allow: directory name is not UTF-8"))),
                 _ => die(format!("--allow: `{}` is not a directory", d)),
-            }
+            },
+            _ => die("--allow: only `Files` takes a directory, and only `Net` a host"),
         }
         caps.push(cap);
     }
-    (caps, dir)
+    (caps, limits)
 }
 
 fn compile(file: &str, testing: bool, opt: &Options) -> (Sources, Output) {
@@ -223,10 +229,15 @@ fn compile(file: &str, testing: bool, opt: &Options) -> (Sources, Output) {
     if let Err(e) = src.load(Path::new(file), None, Pos { file: usize::MAX, line: 1, col: 1 }) {
         show_errors(&src, file, &[e], opt.json);
     }
-    let dir = opt.allow.as_ref().and_then(|a| a.1.as_deref());
-    match gen::generate(&src.mods, testing, opt.doubt, dir) {
+    if src.text.iter().any(|t| [&b"Net"[..], b"Response"].iter().any(|w| t.windows(w.len()).any(|x| x == *w))) {
+        let (_, text) = STD.iter().find(|s| s.0 == gen::HTTP).unwrap();
+        if let Err(e) = src.load(Path::new(gen::HTTP), Some(text), Pos { file: 0, line: 1, col: 1 }) {
+            show_errors(&src, file, &[e], opt.json);
+        }
+    }
+    match gen::generate(&src.mods, testing, opt.doubt, &opt.limits) {
         Ok(out) => {
-            if let Some((allowed, _)) = &opt.allow {
+            if let Some(allowed) = &opt.allow {
                 let over: Vec<_> = out.caps.iter().filter(|c| !allowed.contains(c)).map(|c| format!("`{:?}`", c)).collect();
                 if !over.is_empty() {
                     let msg = format!("`main` asks for {}, which --allow does not include", over.join(", "));
@@ -332,7 +343,7 @@ fn cli() {
         args.push(a.into_string().unwrap_or_else(|_| die("arguments must be UTF-8")));
     }
     let cmd = if args.is_empty() { String::new() } else { args.remove(0) };
-    let mut opt = Options { json: false, allow: None, doubt: false };
+    let mut opt = Options { json: false, allow: None, limits: Limits::default(), doubt: false };
     let mut out = None;
     while args.first().map_or(false, |a| a.starts_with('-')) {
         let flag = args.remove(0);
@@ -340,7 +351,11 @@ fn cli() {
         match &flag[..] {
             "--json" => opt.json = true,
             "--doubt" => opt.doubt = true,
-            "--allow" => opt.allow = Some(parse_allow(&value())),
+            "--allow" => {
+                let (caps, limits) = parse_allow(&value());
+                opt.allow = Some(caps);
+                opt.limits = limits;
+            }
             "-o" if cmd == "build" => out = Some(value()),
             _ => die(format!("unknown option `{}`; options go before the file\n\n{}", flag, USAGE)),
         }

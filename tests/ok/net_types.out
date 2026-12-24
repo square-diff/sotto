@@ -1,0 +1,4 @@
+GET "http://127.0.0.1:1/a%20b": this Net does not allow that host
+only "other.com": this Net does not allow that host
+{"n":3,"s":"a\"b"}
+2 a"b

@@ -1,0 +1,20 @@
+// sotto run --allow Console,Env,Net=api.github.com,Declassify examples/github.sot rust-lang/rust
+// Set GITHUB_TOKEN to use your own rate limit.
+use "std/json" as json
+
+// This gets a `Net` that can only reach GitHub and carries the token. It cannot see the token.
+fn stars(github: Net, repo: str) -> int! {
+  let r = github.get("https://api.github.com/repos/{repo}")?
+  if r.status != 200 { return err("GitHub said {r.status} for {repo}") }
+  return json.int_at(json.parse(r.body)?, "stargazers_count")
+}
+
+fn main(io: Console, env: Env, net: Net, d: Declassify) -> void! {
+  var github = net.only("api.github.com")?
+  match env.secret("GITHUB_TOKEN") {
+    some(token) => github = github.with_header("authorization", "Bearer {token}", d)?
+    none => { }
+  }
+  for repo in env.args() { io.print("{repo}: {stars(github, repo)?}") }
+  return ok()
+}

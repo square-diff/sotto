@@ -1,0 +1,48 @@
+// The compiler adds this module to programs that use `Net`. `net.get` and `net.send` call the
+// functions here, and `Response` is known everywhere.
+
+struct Response { status: int, headers: [str: str], body: str }
+
+fn get(net: Net, url: str) -> Response! {
+  return send(net, "GET", url, [:], "")
+}
+
+fn send(net: Net, method: str, url: str, headers: [str: str], body: str) -> Response! {
+  var lines: [str] = []
+  for name, value in headers {
+    lines.push(name)
+    lines.push(value)
+  }
+  let raw = net.raw(method, url, lines, body)?
+  var found: [str: str] = [:]
+  var i = 2
+  while i + 1 < raw.len() {
+    let name = raw[i]
+    match found[name] {
+      some(old) => found[name] = "{old}, {raw[i + 1]}"
+      none => found[name] = raw[i + 1]
+    }
+    i += 2
+  }
+  return ok(Response(status: parse_int(raw[0]) ?? 0, headers: found, body: raw[1]))
+}
+
+// Makes text safe to put in a URL, as one part of the path or the query.
+fn encode(s: str) -> str {
+  let hex = "0123456789ABCDEF"
+  var out = ""
+  for i in 0..s.len() {
+    let c = s[i]
+    if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.' || c == '~' {
+      out += byte(c)
+    } else {
+      out += "%" + hex[c / 16..c / 16 + 1] + hex[c % 16..c % 16 + 1]
+    }
+  }
+  return out
+}
+
+test "encode" {
+  assert encode("a b&c=é/~") == "a%20b%26c%3D%C3%A9%2F~"
+  assert encode("") == ""
+}

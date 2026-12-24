@@ -1,0 +1,6 @@
+// error: `with_header` takes 3 argument(s), found 2
+fn main(net: Net, env: Env) -> void! {
+  let k = env.secret("KEY") ?? return err("no key")
+  let _ = net.only("example.com")?.with_header("x-key", k)?
+  return ok()
+}
