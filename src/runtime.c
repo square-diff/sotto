@@ -688,8 +688,10 @@ static Str *fs_read(Files *f, Str *p, i64 from, i64 count, Str **out) {
   i64 room = known && st.st_size > from ? st.st_size - from + 1 : 4096;
   Str *s = str_alloc(room < count ? room : count);
   s->secret = 1;  // so that growing wipes the old copy, in case this is a secret
-  ssize_t n = from && lseek(fd, from, SEEK_SET) < 0 ? -1 : 0;
-  while (n >= 0 && s->len < count) {
+  // Linux refuses a position that no file can have. That is past the end, like any other.
+  bool past = from && lseek(fd, from, SEEK_SET) < 0;
+  ssize_t n = past && errno != EINVAL ? -1 : 0;
+  while (!past && s->len < count) {
     if (s->len == s->cap) s = str_reserve(s, s->cap + 1);
     i64 left = count - s->len;
     n = read(fd, s->d + s->len, s->cap - s->len < left ? s->cap - s->len : left);
