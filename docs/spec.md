@@ -252,7 +252,14 @@ fn main(io: Console, fs: Files) -> void! { ... }
 
 `env.only(names)` gives an `Env` that finds only the variables in the array `names`; others are `none`, as if they were not set, and `args()` is empty. It can only narrow: names that the `Env` it came from does not allow stay out.
 
-`env.get` does not read secrets: a name that ends in `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `_PASS`, `PASSPHRASE` or `CREDENTIALS`, in any case, or that stands as a literal in an `env.secret` anywhere in the program, the modules it imports included. A literal name like that is a compile error, and one that is worked out at run time is a trap, whether the variable is set or not. A secret under any other name, such as a password in `DATABASE_URL`, is plain text to `get` until the program reads it with `secret`. If a value with such a name is no secret, `d.reveal` makes it public.
+`env.get` does not read secrets. It refuses:
+
+- A name with a word that ends in `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `PASSPHRASE` or `CREDENTIAL`, in any case, or in the plural of one, except `TOKENS`. `_PASS`, `_PWD`, `_PAT`, `DBPASS` and `PGPASS` count too. A word ends where the next character is not a letter, so `API_KEY_PROD` and `TOKEN2` are refused.
+- But not a name that only tells something about a secret, by its last word: `_FILE _PATH _DIR _URL _URI _ENDPOINT _HOST _NAME _ID _PREFIX _TYPE _HEADER _LENGTH _SIZE _COUNT _LIMIT _TTL _EXPIRY _ENABLED _REQUIRED`.
+- A name that stands as a literal in an `env.secret` anywhere in the program, the modules it imports included.
+- A value with a password in a URL, like `postgres://user:password@host/db`, whatever the name.
+
+A literal name like that is a compile error, and one that is worked out at run time is a trap, whether the variable is set or not. The value is only known at run time, so that is a trap too; read `DATABASE_URL` with `secret` from the start. A secret in another form under any other name is plain text to `get`, and so is one in a file that is read with `fs.read`. If a value with such a name is no secret, `d.reveal` makes it public.
 
 ### Network
 

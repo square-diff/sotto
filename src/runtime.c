@@ -488,31 +488,51 @@ static struct As *env_args(Env *e) {
   for (int i = 1; i < main_argc; i++) a = As_push(a, str_new(main_argv[i], strlen(main_argv[i])));
   return a;
 }
-static const char *const env_endings[] = { $ENDINGS 0 };  // of names that hold a secret
+static const char *const env_endings[] = { $ENDINGS 0 };  // of words in names that hold a secret
+static const char *const env_about[] = { $ABOUT 0 };  // of names that hold none, whatever else is in them
 static const char *const env_secrets[] = { $SECRETS 0 };  // names that the program reads with `secret`
+static bool ends_in(const char *s, i64 len, const char *const *all) {
+  for (; *all; all++) {
+    i64 n = strlen(*all);
+    if (len >= n && !strncasecmp(s + len - n, *all, n)) return 1;
+  }
+  return 0;
+}
+static bool is_letter(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+/// Whether a name says that it holds a secret.
+static bool env_hides(Str *name) {
+  for (int i = 0; env_secrets[i]; i++) if (!strcmp(name->d, env_secrets[i])) return 1;
+  if (ends_in(name->d, name->len, env_about)) return 0;
+  for (i64 i = 1; i <= name->len; i++) if (!is_letter(name->d[i]) && ends_in(name->d, i, env_endings)) return 1;
+  return 0;
+}
+/// Whether a value is a URL with a password in it, like `postgres://user:password@host/db`.
+static bool has_password(const char *v) {
+  while ((v = strstr(v, "://"))) {
+    v += 3;
+    size_t n = strcspn(v, "/?# \n");
+    const char *colon = memchr(v, ':', n);
+    if (colon && memchr(colon, '@', n - (colon - v))) return 1;
+  }
+  return 0;
+}
+static COLD void env_refuse(Str *name, const char *does) {
+  char why[200];
+  snprintf(why, sizeof why, "`%.100s` %s; read it with `env.secret`", name->d, does);
+  trap("Env.get", why);
+}
 static bool env_get(Env *e, Str *name, bool secret, Str **out) {
   if (memchr(name->d, 0, name->len) || !env_allows(e, name)) return 0;
-  bool hidden = 0;
-  for (int i = 0; env_secrets[i]; i++) hidden |= !strcmp(name->d, env_secrets[i]);
-  for (int i = 0; env_endings[i]; i++) {
-    i64 n = strlen(env_endings[i]);
-    hidden |= name->len >= n && !strcasecmp(name->d + name->len - n, env_endings[i]);
+  if (!secret && env_hides(name)) env_refuse(name, "may hold a secret");
+  const char *v = testing ? 0 : getenv(name->d);
+  i64 n = v ? strlen(v) : 0;
+  for (i64 i = testing && env_vars ? env_vars->len - 2 : -1; i >= 0 && !v; i -= 2) {
+    if (str_eq(env_vars->d[i], name)) { v = env_vars->d[i + 1]->d; n = env_vars->d[i + 1]->len; }
   }
-  if (hidden && !secret) {
-    char why[200];
-    snprintf(why, sizeof why, "`%.100s` may hold a secret; read it with `env.secret`", name->d);
-    trap("Env.get", why);
-  }
-  if (testing) {
-    for (i64 i = env_vars ? env_vars->len - 2 : -1; i >= 0; i -= 2) {
-      // A copy, because a secret one is marked, and the test may hold this.
-      if (str_eq(env_vars->d[i], name)) { *out = str_new(env_vars->d[i + 1]->d, env_vars->d[i + 1]->len); return 1; }
-    }
-    return 0;
-  }
-  char *v = getenv(name->d);
-  if (v) *out = str_new(v, strlen(v));
-  return v != 0;
+  if (!v) return 0;
+  if (!secret && has_password(v)) env_refuse(name, "holds a URL with a password");
+  *out = str_new(v, n);  // a copy, because a secret one is marked, and a test may hold this
+  return 1;
 }
 // The clock of a test moves only by sleeping. It starts at 2026-01-01, and stops before `ticks` could overflow.
 static i64 slept;
