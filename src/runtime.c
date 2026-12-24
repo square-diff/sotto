@@ -384,7 +384,6 @@ static bool io_line(bool secret, Str **out) {
   bool any = 0, hidden = 0;
   Str *s = str_alloc(80);
   s->secret = secret;
-  fflush(stdout);
   if (secret && isatty(0) && !tcgetattr(0, &saved_tty)) {
     struct termios t = saved_tty;
     t.c_lflag &= ~(tcflag_t)ECHO;
@@ -393,6 +392,7 @@ static bool io_line(bool secret, Str **out) {
     signal(SIGTERM, on_interrupt);
     if (tcsetattr(0, TCSAFLUSH, &t)) trap("Console.read_secret", "cannot turn off terminal echo");
   }
+  fflush(stdout);  // the prompt; only now, so that nothing typed after it is echoed or dropped
   for (bool done = 0; !done;) {
     if (at == end) {
       do end = read(0, buf, sizeof buf); while (end < 0 && errno == EINTR);
@@ -437,6 +437,13 @@ static i64 clock_ticks(void) {
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
   return (i64)t.tv_sec * 1000000000 + t.tv_nsec;
+}
+/// Waits `ms` milliseconds; not at all when that is negative.
+static void clock_sleep(i64 ms) {
+  fflush(stdout);
+  if (ms <= 0) return;
+  struct timespec t = { ms / 1000, ms % 1000 * 1000000 };
+  while (nanosleep(&t, &t) && errno == EINTR) {}
 }
 static void random_fill(void *p, i64 n) {
   for (char *c = p; n > 0; c += 256, n -= 256)

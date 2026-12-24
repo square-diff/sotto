@@ -21,6 +21,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         seen.append((self.server.server_port, self.command, self.path, self.headers, body))
         path = self.path.split("?")[0]
         if path.startswith("/to/"): self.reply(302, b"moved", [("Location", self.path[4:])])
+        elif path == "/304": self.reply(304, headers=[("Location", "/x")])
         elif path == "/loop": self.reply(302, headers=[("Location", "/loop")])
         elif path == "/twice": self.reply(200, b"x", [("X-A", "1"), ("x-a", "2"), ("X-Empty", "")])
         elif path == "/gzip": self.reply(200, gzip.compress(b"unpacked"), [("Content-Encoding", "gzip")])
@@ -122,6 +123,8 @@ for url, why in [("", "full URL"), ("x", "full URL"), ("/x", "full URL"), ("http
                  ("http://localhost.example.com:80/", "plain `http`"), (a + "/a b", ""), (a + "/\r\nX: y", ""),
                  ("http://user:pw@127.0.0.1:%d/" % A, "user name"), ("http://user@127.0.0.1:%d/" % A, "user name")]:
     refused(gets(url), why)
+assert gets(a + "/304") == "304 \n" and len(seen) == 1
+refused(gets("http://[::1%%25lo0]:%d/" % A), "zone")
 refused(run('  show(io, net.get("%s/" + byte(0) + "x"))' % a), "zero byte")
 for m in ["get", "CONNECT", "TRACE", "GET / HTTP/1.1\\r\\nX: y", ""]:
     refused(run('  show(io, net.send("%s", "%s/", [:], ""))' % (m, a)), "method must be")
@@ -129,7 +132,8 @@ refused(run('  show(io, net.send("GET", "%s/", [:], "x"))' % a), "no body")
 for h, why in [('"Host": "evil"', "set for you"), ('"content-LENGTH": "0"', "set for you"), ('"Transfer-Encoding": "chunked"', "set for you"),
                ('"Proxy-Authorization": "x"', "set for you"), ('"": "x"', "needs a name"), ('"a b": "x"', "only letters"),
                ('"a:b": "x"', "only letters"), ('"a\\r\\nb": "x"', "only letters"), ('"a": "x\\r\\ny: z"', "line breaks"),
-               ('"a": "x\\ny"', "line breaks"), ('"a": "x\\0y"', "line breaks")]:
+               ('"a": "x\\ny"', "line breaks"), ('"a": "x\\0y"', "line breaks"),
+               ('"a": " "', "only spaces"), ('"a": "\\t "', "only spaces")]:
     refused(run('  show(io, net.send("GET", "%s/", [%s], ""))' % (a, h)), why)
 
 # ---- limits hold
@@ -155,9 +159,9 @@ assert "redirects to a host that this Net does not allow" in out and [s[0] for s
 for to in ["http://example.com/", "file:///etc/passwd", "ftp://127.0.0.1/", "http://u:p@127.0.0.1:%d/" % B]:
     out = gets(a + "/to/" + to)
     assert out.startswith("error: ") and len(seen) == 1, (to, out)
-out = run('  show(io, net.send("GET", "%s/to/%s/x", ["Authorization": "k", "Cookie": "c", "X-Other": "o"], ""))' % (a, b))
+out = run('  show(io, net.send("GET", "%s/to/%s/x", ["Authorization": "k", "Cookie": "c", "X-Other": "o", "Accept": "a"], ""))' % (a, b))
 assert seen[0][3]["Authorization"] == "k" and seen[1][0] == B
-assert not seen[1][3]["Authorization"] and not seen[1][3]["Cookie"] and seen[1][3]["X-Other"] == "o"
+assert not seen[1][3]["Authorization"] and not seen[1][3]["Cookie"] and not seen[1][3]["X-Other"] and seen[1][3]["Accept"] == "a"
 assert run('  show(io, net.send("POST", "%s/to//x", [:], "b"))' % a) == "302 moved\n" and len(seen) == 1
 
 # ---- keys
@@ -181,6 +185,15 @@ subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-ke
                check=True, capture_output=True)
 tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); tls.load_cert_chain("cert.pem", "key.pem")
 refused(gets("https://localhost:%d/" % serve(tls)), "certificate")
+
+assert gets("https://localhost:%d/" % serve(tls), env={"https_proxy": a}).startswith("error: ") and not seen  # not through the proxy
+
+# ---- `raw` is for the built-in module, whatever a file is called
+os.mkdir("std")
+for name in ["std/http.sot", "std/http"]:
+    with open(name, "w") as f: f.write('fn main(net: Net) -> void! {\n  let _ = net.raw("GET", "%s", ["a"], "")?\n  return ok()\n}\n' % a)
+    r = subprocess.run([sotto, "check", name], capture_output=True, text=True)
+    assert r.returncode == 1 and "no method `raw`" in r.stderr, r
 
 # ---- together with a confined `Files`
 os.mkdir("box")

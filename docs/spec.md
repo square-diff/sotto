@@ -218,7 +218,7 @@ fn main(io: Console, fs: Files) -> void! { ... }
 | `Files` | `read(p) -> str!`, `read_secret(p) -> secret str!`, `write(p, s) -> void!`, `append(p, s) -> void!`, `remove(p) -> void!` (files only), `make_dir(p) -> void!`, `exists(p) -> bool`, `list(p) -> [str]!` sorted bare names, `only(dir) -> Files!`, `readonly() -> Files` |
 | `Net` | `get(url) -> Response!`, `send(method, url, headers, body) -> Response!`, `only(host) -> Net!`, `with_header(name, value, d) -> Net!` |
 | `Env` | `args() -> [str]` without the program name, `get(name) -> str?`, `secret(name) -> secret str?` |
-| `Clock` | `now() -> int` Unix time in ms, `ticks() -> int` monotonic ns |
+| `Clock` | `now() -> int` Unix time in ms, `ticks() -> int` monotonic ns, `sleep(ms)`, which returns at once when `ms` is not above 0 |
 | `Random` | `int(lo, hi) -> int` with both ends included, `bytes(n) -> secret str`; from the operating system's secure generator |
 | `Declassify` | `reveal(x)` turns `secret T` into `T` |
 
@@ -228,16 +228,16 @@ fn main(io: Console, fs: Files) -> void! { ... }
 
 `Net` makes HTTP requests. `send` takes the method (`GET HEAD POST PUT PATCH DELETE OPTIONS`), a full URL, headers as `[str: str]` and a body; `get(url)` is short for the common case. Both give `Response { status: int, headers: [str: str], body: str }`, a type that is known in every module unless the module defines its own. Header names are in lower case, and a repeated header is joined with `, `. A response with any status is `ok`.
 
-- URLs must be `https`. Plain `http` works only to `localhost`, `127.0.0.1` and `[::1]`, or to an origin that was named with `http://`. A user name or password in a URL is refused.
+- URLs must be `https`. Plain `http` works only to `localhost`, `127.0.0.1` and `[::1]`, or to an origin that was named with `http://`. A user name, a password or an IPv6 zone in a URL is refused.
 - `only(host)` gives a `Net` that talks to one origin: scheme, host and port. `api.example.com` stands for `https://api.example.com:443`. It can only narrow. `--allow Net=host` does the same for the whole program, and may be given for several hosts: `Net=a.com,Net=b.com`. The names are compared exactly; subdomains are other hosts. The limit is on names, not addresses: whoever controls the name decides which machine answers.
 - `with_header(name, value, d)` gives a `Net` that adds a header to every request. The value may be secret, and no method gives it back. It takes a `Declassify` because the value leaves the program, and works only on a `Net` with a single origin that is `https` or this machine. That host sees the value and could repeat it in a response, which is public.
-- `GET` and `HEAD` follow up to 10 redirects, each checked against the same limits, and never from `https` to `http`. `authorization` and `cookie` headers given to `send` are not passed on to another origin. Other methods return the redirect as it is.
-- `host`, `content-length`, `transfer-encoding`, `connection`, `expect`, `upgrade`, `te`, `trailer` and `proxy-…` cannot be set, and no header can hold a line break.
+- `GET` and `HEAD` follow up to 10 redirects, each checked against the same limits, and never from `https` to `http`. Headers given to `send` are not passed on to another origin, except `user-agent` and those that start with `accept`. Other methods return the redirect as it is.
+- `host`, `content-length`, `transfer-encoding`, `connection`, `expect`, `upgrade`, `te`, `trailer` and `proxy-…` cannot be set, and no header can hold a line break or be only spaces.
 - Certificates are always checked, with TLS 1.2 or later. There is no way to turn that off.
-- A request fails after 20 seconds without a connection, after 5 minutes in total, or when the response is over 100 MB unpacked. There are no cookies. The proxy variables that curl reads, such as `https_proxy`, work, except for this machine.
+- A request fails after 20 seconds without a connection, after 5 minutes in total, redirects included, or when the response is over 100 MB unpacked. There are no cookies. The proxy variables that curl reads, such as `https_proxy`, work, except for this machine.
 - Requests are made by the system's libcurl (7.63 or later), which is loaded when a program with `Net` starts. Without it every request is an `err`. libcurl keeps its own copies of what it sends, which are not wiped.
 
-`std/http` has `encode(s) -> str`, which makes text safe as one part of a URL. `std/json` has `parse`, `text`, `quote`, `at`, `str_at`, `int_at`, `float_at`, `bool_at` and `list_at`. A whole number that does not fit an `int` becomes a `Num`. The last of two equal keys wins. Input nested over 200 deep is refused.
+`std/http` has `encode(s) -> str`, which makes text safe as one part of a URL. `std/json` has `parse`, `text`, `quote`, `at`, `str_at`, `int_at`, `float_at`, `bool_at` and `list_at`. A whole number that does not fit an `int` becomes a `Num`. The last of two equal keys wins. Input nested over 200 deep is refused. Strings are bytes, so invalid UTF-8 passes through. Parsed JSON can take 50 times the memory of its text.
 
 ### The kernel
 

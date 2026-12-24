@@ -70,6 +70,7 @@ test "secrets can be tested" (d: Declassify) { assert d.reveal(sha.hex("abc")).s
 - `match` works on enums, `some(x)`/`none`, `ok(x)`/`err(msg)`. For ints and strings use `if`. For `void!` write `ok => ...`.
 - Operators go at the end of a line, not the start of the next. `} else {` on one line.
 - `==` compares whole values, arrays, maps, structs and enums included: `assert xs == [1, 2]`, `x == none`.
+  A `T!` cannot be compared: `assert (f() ?? 0) == 1`, or `match` it to look at the error.
 - `s[i]` is a byte (`int`); compare with `'a'`. `byte(n)` makes a one-byte string.
 - `none`, `[]`, `[:]` and `err(...)` need a known type: `var xs: [int] = []`.
 - `for x in xs` goes over `xs` as it was, so pushing to `xs` inside is an error. A `var` that is changed but never read is an error too.
@@ -136,7 +137,7 @@ byte(n) -> str abs min max sqrt floor ceil sin cos ln exp pow(a, b) select panic
 | `Files` | `read(p) -> str!`, `read_secret(p) -> secret str!`, `write(p, s)`, `append(p, s)`, `remove(p)`, `make_dir(p)` (all `void!`), `exists(p) -> bool`, `list(p) -> [str]!`, `only(dir) -> Files!`, `readonly() -> Files` |
 | `Net` | `get(url) -> Response!`, `send(method, url, headers: [str: str], body: str) -> Response!`, `only(host) -> Net!`, `with_header(name, value: secret str, d: Declassify) -> Net!` |
 | `Env` | `args() -> [str]` (no program name), `get(name) -> str?`, `secret(name) -> secret str?` |
-| `Clock` | `now() -> int` Unix ms, `ticks() -> int` ns |
+| `Clock` | `now() -> int` Unix ms, `ticks() -> int` ns, `sleep(ms)` |
 | `Random` | `int(lo, hi) -> int` both included, `bytes(n) -> secret str` |
 | `Declassify` | `reveal(x)`: `secret T` to `T` |
 
@@ -164,14 +165,16 @@ fn main(io: Console, env: Env, net: Net, d: Declassify) -> void! {
 }
 ```
 
-- `struct Response { status: int, headers: [str: str], body: str }` needs no `use`. Header names are in lower case.
-- Any status is `ok`, 404 included: check `r.status`. `err` means that no complete response came.
+- `struct Response { status: int, headers: [str: str], body: str }` is known everywhere; tests can build one. Header names are in lower case.
+- Any status is `ok`, 404 included: check `r.status`. `err` means that no complete response came,
+  for example after 5 minutes. To try again later, take a `Clock` and call `clock.sleep(1000)`.
 - `only(host)` limits a `Net` for good, redirects included. A host is `api.example.com`, or `http://localhost:8080` with its scheme and port.
   URLs must be `https`, except to this machine or to a host named with `http://`.
 - `with_header` puts a key on every request without showing it to the code that gets the `Net`. It needs a `Net` with one host.
 - `std/json`: `parse(s) -> Json!`, `text(j) -> str`, `quote(s) -> str` with quotes and escapes, `at(j, path) -> Json?`, and
   `str_at int_at float_at bool_at list_at(j, path) -> T!`. A path is like `items.0.name`; `""` is `j` itself.
-  `enum Json { Null, Bool(bool), Int(int), Num(float), Str(str), Arr([Json]), Obj([str: Json]) }`, written `json.Json.Int(1)`.
+  `enum Json { Null, Bool(bool), Int(int), Num(float), Str(str), Arr([Json]), Obj([str: Json]) }`, built like
+  `json.Json.Obj(["id": json.Json.Int(1), "tags": json.Json.Arr([json.Json.Str("a")])])`.
 
 ## Secrets
 
@@ -190,3 +193,4 @@ fn check(given: secret str, want: secret str, d: Declassify) -> bool {
 
 `sotto check f.sot` (all errors at once), `sotto run f.sot args`, `sotto test f.sot`,
 `sotto build f.sot -o out`, `sotto prove f.sot`, `sotto audit f.sot`. Before the file: `--json`, `--allow Console,Files=dir,Net=host`.
+With `Files=dir`, paths in the program start from `dir`: `fs.read("a.txt")` reads `dir/a.txt`.

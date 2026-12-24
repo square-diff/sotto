@@ -1,0 +1,9 @@
+// A program's own `Response` wins over the built-in one.
+struct Response { mine: int }
+fn make() -> Response { return Response(mine: 3) }
+fn main(io: Console, net: Net, clock: Clock) {
+  let from = clock.ticks()
+  clock.sleep(20)
+  clock.sleep(-1)
+  io.print("{make().mine} {clock.ticks() - from >= 20000000}")
+}

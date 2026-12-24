@@ -41,8 +41,3 @@ fn encode(s: str) -> str {
   }
   return out
 }
-
-test "encode" {
-  assert encode("a b&c=é/~") == "a%20b%26c%3D%C3%A9%2F~"
-  assert encode("") == ""
-}

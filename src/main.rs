@@ -86,7 +86,7 @@ impl Sources {
         };
         let i = self.mods.len();
         self.seen.insert(key, i);
-        self.mods.push(Module { file: shown.display().to_string(), items: vec![], uses: HashMap::new() });
+        self.mods.push(Module { file: shown.display().to_string(), builtin: builtin.is_some(), items: vec![], uses: HashMap::new() });
         self.text.push(text);
         let items = syntax::parse(&self.text[i], i)?;
         for (pos, item) in &items {
@@ -322,7 +322,7 @@ fn has_main(file: &str) -> bool {
 /// Lists the checks that are left to run time.
 fn prove(file: &str, opt: &Options) {
     let (src, out) = compile(file, !has_main(file), opt);
-    let own: Vec<_> = out.checks.iter().filter(|c| !STD.iter().any(|s| s.0 == src.mods[c.pos.file].file)).collect();
+    let own: Vec<_> = out.checks.iter().filter(|c| !src.mods[c.pos.file].builtin).collect();
     let left: Vec<_> = own.iter().filter(|c| !c.proved).collect();
     if opt.json {
         let rows: Vec<_> = left.iter().map(|c| {

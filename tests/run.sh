@@ -9,7 +9,7 @@ D=${DOUBT:+--doubt}
 if [ "$1" != --one ]; then
   all=
   [ $# -gt 0 ] || all=1
-  [ -z "$all" ] || set -- tests/ok/*.sot tests/fail/*.sot tests/trap/*.sot std/*.sot examples/*.sot
+  [ -z "$all" ] || set -- tests/ok/*.sot tests/fail/*.sot tests/trap/*.sot std/json.sot std/sha256.sot examples/*.sot
   out=$(printf '%s\n' "$@" | xargs -P 8 -n 1 "$root/tests/run.sh" --one)
   [ -z "$out" ] || echo "$out"
   bad=$(echo "$out" | grep -c '^FAIL')

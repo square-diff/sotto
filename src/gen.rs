@@ -51,6 +51,8 @@ enum Sym {
 
 pub struct Module {
     pub file: String,
+    /// Part of the compiler. The file name does not tell: a program can have a `std` directory too.
+    pub builtin: bool,
     pub items: Vec<(Pos, Item)>,
     /// Alias to module index.
     pub uses: HashMap<String, usize>,
@@ -563,7 +565,7 @@ impl<'a> Gen<'a> {
         }
         if caps.contains(&Cap::Net) {
             // Looking up names, and judging certificates.
-            profile += "(allow network-outbound)(allow system-socket)(allow mach-lookup (global-name \"com.apple.TrustEvaluationAgent\"))\
+            profile += "(allow network-outbound (remote tcp) (literal \"/private/var/run/mDNSResponder\"))(allow system-socket)(allow mach-lookup (global-name \"com.apple.TrustEvaluationAgent\"))\
                 (allow file-read-metadata (literal \"/var\") (literal \"/etc\"))(allow file-read* (literal \"/private/etc/ssl/cert.pem\"))";
         }
         let load = if caps.contains(&Cap::Net) { "  net_start();\n" } else { "" };
@@ -699,7 +701,7 @@ impl<'a> Gen<'a> {
     }
 
     fn http(&self) -> Option<usize> {
-        self.mods.iter().position(|m| m.file == HTTP)
+        self.mods.iter().position(|m| m.builtin && m.file == HTTP)
     }
 
     fn named(&self, m: usize, n: &str, pos: Pos, hint: String) -> R<Ty> {
@@ -3293,7 +3295,8 @@ impl<'a> Gen<'a> {
                     self.no_names(args)?;
                     return self.builtin(n, args, want, pos);
                 }
-                match self.names[self.module].get(n) {
+                let http = if n == "Response" { self.http() } else { None };
+                match self.names[self.module].get(n).or_else(|| http.and_then(|m| self.names[m].get(n))) {
                     Some(s) => s.clone(),
                     None => return fail(pos, format!("unknown function `{}`{}", n, self.suggest(n))),
                 }
@@ -3652,8 +3655,8 @@ impl<'a> Gen<'a> {
             Bad => return fail(pos, ""),
             _ => "",
         };
-        // `raw` is for std/http alone, which is a file of its own when it is tested.
-        let raw = n == "raw" && recv.ty == Ty::Cap(Cap::Net) && self.mods[self.module].file.trim_end_matches(".sot") == HTTP;
+        // `raw` is for std/http alone.
+        let raw = n == "raw" && recv.ty == Ty::Cap(Cap::Net) && self.mods[self.module].builtin;
         if !raw && !list.split(' ').any(|m| m == n) {
             let hint = match n {
                 "length" | "size" | "count" => "; use `len()`".to_string(),
@@ -3839,7 +3842,7 @@ impl<'a> Gen<'a> {
             "int" => vec![Int, Int],
             "with_header" => vec![Str, sec(Str), Ty::Cap(Cap::Declassify)],
             "raw" => vec![Str, Str, Arr(Box::new(Str)), Str],
-            "bytes" => vec![Int],
+            "bytes" | "sleep" => vec![Int],
             _ => vec![],
         };
         let a = self.args(n, args, &types, pos)?;
@@ -3872,6 +3875,7 @@ impl<'a> Gen<'a> {
             (Cap::Env, "args") => return Ok(self.made(strs, "env_args()")),
             (Cap::Env, "get") => return self.out_opt("env_get", Str, &a),
             (Cap::Env, "secret") => return self.out_opt("env_get", sec(Str), &a),
+            (Cap::Clock, "sleep") => self.put(format!("clock_sleep({});", a[0])),
             (Cap::Clock, _) => {
                 let c = self.temp(&Int, &format!("clock_{}()", n));
                 return Ok(Op { c, ty: Int, owned: false, stable: true, v: None });
@@ -3897,7 +3901,7 @@ pub fn cap_methods(c: Cap) -> &'static str {
         Cap::Files => "read read_secret write append remove make_dir exists list only readonly",
         Cap::Net => "get send only with_header",
         Cap::Env => "args get secret",
-        Cap::Clock => "now ticks",
+        Cap::Clock => "now ticks sleep",
         Cap::Random => "int bytes",
         Cap::Declassify => "reveal",
     }

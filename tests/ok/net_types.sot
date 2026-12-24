@@ -1,13 +1,16 @@
-// A program's own `Response` wins over the built-in one, and `Net` can be stored and passed on.
+// `Response` is known without its module, and `Net` can be stored and passed on.
 use "std/http" as http
 use "std/json" as json
-struct Response { mine: int }
+struct Reply { mine: int }
 struct Client { net: Net, base: str }
 
 fn page(c: Client, name: str) -> http.Response! { return c.net.get("{c.base}/{http.encode(name)}") }
 
 fn main(io: Console, net: Net) -> void! {
-  let r = Response(mine: 3)
+  let r = Reply(mine: 3)
+  let built = Response(status: 404, headers: [:], body: "")
+  assert built.status == 404
+  assert http.encode("a b&c=é/~") == "a%20b%26c%3D%C3%A9%2F~" && http.encode("") == ""
   let all = [net, net.only("example.com")?]
   let c = Client(net: all[1], base: "http://127.0.0.1:1")
   match page(c, "a b") {

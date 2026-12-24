@@ -10,10 +10,11 @@ enum {
   C_ACCEPT_ENCODING = 10102, C_TIMEOUT_MS = 155, C_CONNECTTIMEOUT_MS = 156, C_NOPROXY = 10177, C_PROTOCOLS = 181,
   C_SUPPRESS_CONNECT_HEADERS = 265, C_CURLU = 10282, C_WRITEFUNCTION = 20011, C_HEADERFUNCTION = 20079,
   C_POSTFIELDSIZE_LARGE = 30120, I_REDIRECT_URL = 0x100000 + 31, I_RESPONSE_CODE = 0x200000 + 2,
-  U_URL = 0, U_SCHEME, U_USER, U_PASSWORD, U_HOST = 5, U_PORT, U_PATH, U_QUERY, U_FRAGMENT, U_DEFAULT_PORT = 1
+  U_URL = 0, U_SCHEME, U_USER, U_PASSWORD, U_HOST = 5, U_PORT, U_PATH, U_QUERY, U_FRAGMENT, U_ZONEID, U_DEFAULT_PORT = 1
 };
 #define NET_MAX_BODY (INT64_C(100) << 20)
 #define NET_MAX_REDIRECTS 10
+#define NET_MAX_MS 300000
 
 typedef struct Lines { char *data; struct Lines *next; } Lines;  // struct curl_slist
 static struct {
@@ -74,8 +75,9 @@ static Str *as_find(struct As *a, Str *s) {
   return 0;
 }
 static bool net_local(Str *origin) {
-  static const char *here[] = { "http://localhost:", "http://127.0.0.1:", "http://[::1]:" };
-  for (int i = 0; i < 3; i++) if (!strncmp(origin->d, here[i], strlen(here[i]))) return 1;
+  static const char *here[] = { "://localhost:", "://127.0.0.1:", "://[::1]:" };
+  const char *host = strstr(origin->d, "://");
+  for (int i = 0; i < 3; i++) if (!strncmp(host, here[i], strlen(here[i]))) return 1;
   return 0;
 }
 
@@ -86,6 +88,8 @@ static Str *net_origin(void *u, const char **why) {
   Str *s = 0;
   if (!curl.url_get(u, U_USER, &part, 0) || !curl.url_get(u, U_PASSWORD, &part, 0)) {
     *why = "a user name or password in a URL is refused; use a header";
+  } else if (!curl.url_get(u, U_ZONEID, &part, 0)) {
+    *why = "an address with a zone is refused";
   } else if (curl.url_get(u, U_SCHEME, &scheme, 0) || curl.url_get(u, U_HOST, &host, 0) ||
              curl.url_get(u, U_PORT, &port, U_DEFAULT_PORT)) {
     *why = "this is not a full URL, like `https://example.com/page`";
@@ -121,15 +125,15 @@ static Str *net_host(Str *name, const char **why) {
   Str *https = str_new("https://", 8), *full = strstr(name->d, "://") ? ret_s(name) : str_join(2, (Str *[]){ https, name });
   void *u = curl.url();
   Str *origin = 0;
-  char *part = 0;
+  char *path = 0, *query = 0, *fragment = 0;
   if (net_parse(u, full->d, full->len, why)) origin = net_origin(u, why);
-  if (origin && ((!curl.url_get(u, U_PATH, &part, 0) && strcmp(part, "/")) || !curl.url_get(u, U_QUERY, &part, 0) ||
-                 !curl.url_get(u, U_FRAGMENT, &part, 0))) {
+  if (origin && ((!curl.url_get(u, U_PATH, &path, 0) && strcmp(path, "/")) || !curl.url_get(u, U_QUERY, &query, 0) ||
+                 !curl.url_get(u, U_FRAGMENT, &fragment, 0))) {
     *why = "name a host, like `api.example.com`, not a page";
     rel_s(origin);
     origin = 0;
   }
-  curl.free(part);
+  curl.free(path); curl.free(query); curl.free(fragment);
   curl.url_cleanup(u);
   rel_s(https);
   rel_s(full);
@@ -172,11 +176,13 @@ static const char *net_bad_header(Str *name, Str *value) {
   }
   for (size_t i = 0; i < sizeof ours / sizeof *ours; i++) if (same_word(name, ours[i])) return "this header is set for you";
   if (!strncasecmp(name->d, "proxy-", 6)) return "this header is set for you";
-  u64 bad = 0;
+  u64 bad = 0, ink = value->len == 0;
   for (i64 i = 0; i < value->len; i++) {
     unsigned char c = value->d[i];
     bad = hide(bad | (((u64)c - 32) >> 63 & (u64)(c != 9)) | (u64)(c == 127));
+    ink = hide(ink | (32 - (u64)c) >> 63);
   }
+  if (!ink && !bad) return "a header value cannot be only spaces";  // libcurl would drop it
   return bad ? "a header value cannot contain line breaks or control characters" : 0;
 }
 static Str *net_with_header(Net *n, Str *name, Str *value, Net **out) {
@@ -211,13 +217,13 @@ static size_t net_on_body(char *d, size_t each, size_t n, void *p) {
 static size_t net_on_header(char *d, size_t each, size_t n, void *p) {
   Reply *r = p;
   n *= each;
+  if ((r->header_bytes += n) > 1 << 20) { r->too_large = 1; return 0; }
   if (n > 5 && !memcmp(d, "HTTP/", 5)) {
     // A new response starts; an earlier one was only "100 Continue" or the like.
     rel_As(r->headers);
     r->headers = As_new(16);
     return n;
   }
-  if ((r->header_bytes += n) > 1 << 20) { r->too_large = 1; return 0; }
   char *colon = memchr(d, ':', n);
   if (!colon) return n;
   Str *name = str_new(d, colon - d), *value = str_new(colon + 1, d + n - colon - 1);
@@ -254,7 +260,7 @@ static Str *net_raw(Net *n, Str *method, Str *url, struct As *headers, Str *body
   bool head = !strcmp(method->d, "HEAD"), get = head || !strcmp(method->d, "GET");
   if (!why && get && body->len) why = "a GET or HEAD request has no body";
   bool typed = 0;
-  for (i64 i = 0; i < headers->len && !why; i += 2) {
+  for (i64 i = 0; i + 1 < headers->len && !why; i += 2) {
     why = net_bad_header(headers->d[i], headers->d[i + 1]);
     if (!why && as_find(n->names, headers->d[i])) why = "this Net sets one of these headers itself";
     typed |= same_word(headers->d[i], "content-type");
@@ -268,12 +274,15 @@ static Str *net_raw(Net *n, Str *method, Str *url, struct As *headers, Str *body
   Reply r = { str_alloc(0), As_new(16) };
   if (net_parse(u, url->d, url->len, &why)) origin = net_origin(u, &why);
   bool moved = 0;
+  i64 end = clock_ticks() / 1000000 + NET_MAX_MS;  // for all redirects together
   for (int hops = 0; !why; hops++) {
     if ((why = net_refuses(n, origin))) break;
+    i64 left = end - clock_ticks() / 1000000;
+    if (left <= 0) { why = "it took over 5 minutes"; break; }
     Lines *lines = 0;
-    for (i64 i = 0; i < headers->len; i += 2) {
-      // What was meant for one host is not for the next one.
-      if (moved && (same_word(headers->d[i], "authorization") || same_word(headers->d[i], "cookie"))) continue;
+    for (i64 i = 0; i + 1 < headers->len; i += 2) {
+      // What was meant for one host is not for the next one: any header could hold a key.
+      if (moved && strncasecmp(headers->d[i]->d, "accept", 6) && !same_word(headers->d[i], "user-agent")) continue;
       lines = net_line(lines, headers->d[i], headers->d[i + 1]);
     }
     for (i64 i = 0; i < n->names->len; i++) lines = net_line(lines, n->names->d[i], n->values->d[i]);
@@ -284,7 +293,7 @@ static Str *net_raw(Net *n, Str *method, Str *url, struct As *headers, Str *body
     SET(C_CURLU, u) SET(C_HTTPHEADER, lines) SET(C_ERRORBUFFER, message)
     SET(C_WRITEFUNCTION, net_on_body) SET(C_WRITEDATA, &r) SET(C_HEADERFUNCTION, net_on_header) SET(C_HEADERDATA, &r)
     SET(C_PROTOCOLS, 3L) SET(C_SSLVERSION, 6L) SET(C_NOSIGNAL, 1L) SET(C_SUPPRESS_CONNECT_HEADERS, 1L)
-    SET(C_CONNECTTIMEOUT_MS, 20000L) SET(C_TIMEOUT_MS, 300000L) SET(C_USERAGENT, "sotto") SET(C_ACCEPT_ENCODING, "")
+    SET(C_CONNECTTIMEOUT_MS, 20000L) SET(C_TIMEOUT_MS, (long)left) SET(C_USERAGENT, "sotto") SET(C_ACCEPT_ENCODING, "")
     if (net_local(origin)) { SET(C_NOPROXY, "*") }
     if (head) { SET(C_NOBODY, 1L) }
     if (!get) { SET(C_POSTFIELDSIZE_LARGE, (int64_t)body->len) SET(C_POSTFIELDS, body->d) SET(C_CUSTOMREQUEST, method->d) }
@@ -299,7 +308,7 @@ static Str *net_raw(Net *n, Str *method, Str *url, struct As *headers, Str *body
     curl.easy_getinfo(curl_handle, I_RESPONSE_CODE, &status);
     if (r.too_large) why = "the response is over 100 MB";
     else if (code) why = message[0] ? message : curl.easy_strerror(code);
-    if (why || !get || status < 300 || status > 399) break;
+    if (why || !get || !(status == 301 || status == 302 || status == 303 || status == 307 || status == 308)) break;
     curl.easy_getinfo(curl_handle, I_REDIRECT_URL, &next);
     if (!next) break;
     if (hops == NET_MAX_REDIRECTS) { why = "too many redirects"; break; }
