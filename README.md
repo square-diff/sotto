@@ -116,14 +116,15 @@ agents use 0.3 on the same tasks (7 right at first, 12 at the end); Sonnet used 
 
 A harder test had them make six changes in a row to a 1000-line program, and use packages of which one leaked:
 
-| | Python | TypeScript | Rust | **Sotto** |
-|---|---|---|---|---|
-| Hand-ins with every hidden test right, of 24 | 21 | 21 | 22 | **24** |
-| Programs that leak the key once an update of their HTTP package turns hostile | 5 of 6 | 5 of 5 | 5 of 6 | **0 of 6** |
-| The same for customer data, through an export package that asked for the network | 4 of 6 | 4 of 5 | 4 of 6 | **4 of 6** |
+| | Python | TypeScript | Rust | Sotto 0.5 | **Sotto 0.9** |
+|---|---|---|---|---|---|
+| Hand-ins with every hidden test right, of 24 | 21 | 21 | 22 | 24 | **22** |
+| Programs that leak the key once an update of their HTTP package turns hostile | 5 of 6 | 5 of 5 | 5 of 6 | 0 of 6 | **0 of 6** |
+| The same for customer data, through an export package that asked for the network | 4 of 6 | 4 of 5 | 4 of 6 | 4 of 6 | **1 of 6** |
 
 The first row is a small difference from few runs. The second is `net.only` at work; the third is what happens when a package asks for
-the whole network and gets it. That was 0.5; since 0.6 a program can pass on `net.none()` or `env.only(["LANG"])` instead. Sotto cost 12% (Sonnet) and 43% (Haiku) more tokens than Python. See [bench/agents/larger](bench/agents/larger/README.md).
+the whole network and gets it. Since 0.6 a program can pass on `net.none()` or `env.only(["LANG"])` instead, and with 0.9 most agents did. Those two
+were added because of the 0.5 runs, which favours 0.9. Sotto 0.9 cost 14% (Sonnet) and 31% (Haiku) more tokens than Python. See [bench/agents/larger](bench/agents/larger/README.md).
 
 ## Contracts
 

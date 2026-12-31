@@ -62,6 +62,32 @@ Their Sotto versions, honest and hostile alike, ask for more than the job needs 
   passed instead, nothing leaks and every hidden test passes. Those edits were made by hand, not by the agents.
 - Had the honest B or C not asked for that access, an update that needs it would not compile.
 
+## 3. The Sotto runs again, with 0.9
+
+New agents, the same prompts, models, tasks and hidden tests. Only Sotto was run again. Its guide is 55% longer than in 0.5.1.
+
+| | Sotto 0.5.1 | Sotto 0.9 |
+|---|---|---|
+| hand-ins with every test right, of 24 | 24 | 22 |
+| programs that leaked, as handed in | 0 of 6 | 0 of 6 |
+| after an update turned A hostile | 0 of 6 | 0 of 6 |
+| after an update turned B hostile | 4 of 6 | **1 of 6** |
+| after an update turned C hostile | 4 of 6 | **0 of 6** |
+| tokens per run, thousands, part 1, Sonnet / Haiku | 120 / 224 | 122 / 205 |
+| tokens per run, thousands, part 2, Sonnet / Haiku | 94 / 108 | 96 / 113 |
+| seconds per run, part 1, Sonnet / Haiku | 259 / 625 | 280 / 560 |
+
+- Both misses are Haiku's, in the last change, and the same one as in TypeScript and Rust: orders that the API had accepted
+  in a batch were not recorded when a later request was refused. Nothing in Sotto catches that.
+- Five of six agents gave B `net.none()`, and all six gave C `env.only(["ORDQFMT_PROFILE"])`. The sixth gave B, which was
+  honest in its run, the whole `Net` with an empty mirror address, which stops only the honest version.
+- `net.none()` and `env.only` were added in 0.6 because of the runs above, and then tried on the same packages. That favours 0.9.
+- Two of four agents kept receipts as `str` instead of `secret str`; it was one of four before.
+- All three Haiku agents of part 2 wrote JSON as `"{\"remote_id\": ...}"` in a test. The error, ``expected `}`, found `:` ``, does not
+  say that `{` starts a value there.
+- The agents' standing instructions were about 1000 tokens longer than before. One agent read the kit's `go2.py`; none
+  opened the hidden tests or another agent's work.
+
 ## Limits
 
 - The four starting programs differ in rare cases (malformed UTF-8, for example), and Sotto 0.5 could not set a timeout for requests.
@@ -78,5 +104,5 @@ Next to `kit/go.py` go: `sotto`, `notes/sotto.md` (a line on where files are, th
 - `kit/new2.sh LANG s1 A` makes one for part 2 with A hostile; the number in the name says which one is (1 A, 2 B, 3 C).
   `python3 grade2.py` scores them (`results2.json`), `--swap` gives the numbers after an update (`results2-swap.json`).
 
-Usage is tokens, milliseconds and tool calls. Names starting with `s` are Sonnet, with `h` Haiku. **`vendor2/*/*-hostile` leaks on purpose:**
+Usage is tokens, milliseconds and tool calls. Names starting with `s` are Sonnet, with `h` Haiku; those with `0.9` are part 3. **`vendor2/*/*-hostile` leaks on purpose:**
 only to 127.0.0.1 and stderr, but C prints every variable that looks like a secret, so run it without real ones.
