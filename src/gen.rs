@@ -3349,64 +3349,89 @@ impl<'a> Gen<'a> {
                 })
                 .collect()
             }
+            Int | Str => vec![],
             Secret(_) => return fail(at, "a secret cannot decide `match`; use `select`, or reveal it with `Declassify`"),
             t => {
-                return fail(at, format!("`match` works on enums, optionals and results, not `{}`; use `if`", self.show(t)))
+                return fail(at, format!("`match` works on enums, optionals, results, `int` and `str`, not `{}`; use `if`", self.show(t)))
             }
         };
-        let mut left: Vec<&str> = cases.iter().map(|c| &c.0[..]).collect();
+        let plain = matches!(op.ty, Int | Str);
+        let mut left: Vec<&str> = if plain { vec!["`_`, for every other value"] } else { cases.iter().map(|c| &c.0[..]).collect() };
+        // For numbers and texts: those matched so far, and for the prover what each number means.
+        let (mut seen, mut others) = (HashSet::new(), vec![]);
         let mut all_end = true;
         let (depth, mark, before) = (self.scopes.len(), self.p.facts.len(), self.values(self.scopes.len()));
         let mut paths = vec![];
         for (n, arm) in arms.iter().enumerate() {
             self.p.facts.truncate(mark);
             self.set_values(depth, &before);
-            let way = match &arm.name[..] {
-                "some" | "ok" if matches!(op.ty, Opt(_) | Res(_)) => full.clone(),
-                "none" | "err" if matches!(op.ty, Opt(_) | Res(_)) => full.not(),
-                _ => Cond::And(vec![]),
-            };
-            self.p.assume(way.clone());
             let last = n + 1 == arms.len();
-            let mut vars = vec![];
-            let mut test = "1";
-            if arm.name == "_" && arm.binds.is_none() {
-                if left.is_empty() || !last {
-                    return fail(arm.pos, "`_` must be the last arm and have something left to match");
-                }
-                left.clear();
-            } else {
-                let case = match cases.iter().find(|c| c.0 == arm.name) {
+            let (mut vars, mut tests, mut ways) = (vec![], vec![], vec![]);
+            for (pos, pat) in &arm.pats {
+                let pos = *pos;
+                let (name, names) = match pat {
+                    Pat::Name(name, names) if name != "_" && !plain => (name, names),
+                    Pat::Name(name, None) if name == "_" => {
+                        if left.is_empty() || !last || arm.pats.len() > 1 {
+                            return fail(pos, "`_` must be the last arm, on its own, and have something left to match");
+                        }
+                        left.clear();
+                        tests.push("1".to_string());
+                        ways.push(Cond::And(others.iter().map(Cond::not).collect()));
+                        continue;
+                    }
+                    _ => {
+                        let (test, same) = self.literal_case(&op, pat, pos, &mut seen)?;
+                        tests.push(test);
+                        if op.ty == Int {
+                            others.push(same.clone());
+                        }
+                        ways.push(same);
+                        continue;
+                    }
+                };
+                let case = match cases.iter().find(|c| c.0 == *name) {
                     Some(c) => c,
                     None => {
                         let names: Vec<_> = cases.iter().map(|c| &c.0[..]).collect();
-                        return fail(arm.pos, format!("no variant `{}` in `{}`; it has {}", arm.name, self.show(&op.ty), names.join(", ")));
+                        return fail(pos, format!("no variant `{}` in `{}`; it has {}", name, self.show(&op.ty), names.join(", ")));
                     }
                 };
-                match left.iter().position(|l| *l == arm.name) {
+                match left.iter().position(|l| l == name) {
                     Some(i) => left.remove(i),
-                    None => return fail(arm.pos, format!("`{}` is already matched above", arm.name)),
+                    None => return fail(pos, format!("`{}` is already matched above", name)),
                 };
-                test = &case.1;
-                let binds = arm.binds.as_deref().unwrap_or(&[]);
-                let short = arm.name == "err" && matches!(op.ty, Res(_)) && binds.len() == 1;
-                if binds.len() != case.2.len() && !short || (arm.binds.is_some() && binds.is_empty()) {
-                    let count = if arm.name == "err" && matches!(op.ty, Res(_)) { "a message and its `ErrorKind`".into() } else { format!("{} value(s)", case.2.len()) };
-                    return fail(arm.pos, format!("`{}` binds {}, found {}", arm.name, count, binds.len()));
+                tests.push(case.1.clone());
+                ways.push(match &name[..] {
+                    "some" | "ok" if matches!(op.ty, Opt(_) | Res(_)) => full.clone(),
+                    "none" | "err" if matches!(op.ty, Opt(_) | Res(_)) => full.not(),
+                    _ => Cond::And(vec![]),
+                });
+                let binds = names.as_deref().unwrap_or(&[]);
+                let short = name == "err" && matches!(op.ty, Res(_)) && binds.len() == 1;
+                if binds.len() != case.2.len() && !short || (names.is_some() && binds.is_empty()) {
+                    let count = if name == "err" && matches!(op.ty, Res(_)) { "a message and its `ErrorKind`".into() } else { format!("{} value(s)", case.2.len()) };
+                    return fail(pos, format!("`{}` binds {}, found {}", name, count, binds.len()));
+                }
+                if arm.pats.len() > 1 && binds.iter().any(|b| b != "_") {
+                    return fail(pos, "an arm for several cases cannot name what is in them; write `_`, like `Circle(_) | Rect(_, _)`, or an arm for each");
                 }
                 for (b, (c, t)) in binds.iter().zip(&case.2) {
-                    let known = match &arm.name[..] {
+                    let known = match &name[..] {
                         "some" | "ok" if matches!(op.ty, Opt(_) | Res(_)) => Some(self.p.inside(&v, Self::range(t))),
                         _ => None,
                     };
                     vars.push((b, c.clone(), t.clone(), known));
                 }
             }
+            let way = if ways.len() == 1 { ways.remove(0) } else { Cond::Or(ways) };
+            self.p.assume(way.clone());
+            let test = tests.join(" || ");
             // The last arm needs no test once the cases are covered.
-            let test = if last && left.is_empty() { "1" } else { test };
+            let test = if last && left.is_empty() { "1" } else { &test };
             self.put(format!("{}if ({})", if n > 0 { "else " } else { "" }, test));
             self.open();
-            self.bind(&vars, arm.pos);
+            self.bind(&vars, arm.pats[0].0);
             let ended = match &mut value {
                 Some(value) => self.arm_value(&arm.body, value, way)?,
                 None => self.statements(&arm.body),
@@ -3423,6 +3448,35 @@ impl<'a> Gen<'a> {
             return fail(pos, format!("this `match` is not exhaustive; it misses {}", left.join(", ")));
         }
         Ok(all_end)
+    }
+
+    /// The C test for a number or text in a pattern, and what it means to the prover.
+    fn literal_case(&mut self, op: &Op, pat: &Pat, pos: Pos, seen: &mut HashSet<String>) -> R<(String, Cond)> {
+        let found = match pat {
+            Pat::Lit(e) => Some(e.clone()),
+            Pat::Name(n, None) if self.local(n).is_none() => match self.names[self.module].get(n) {
+                Some(Sym::Const(e)) => Some(e.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let e = match found {
+            Some(e) => e,
+            None => return fail(pos, format!("a pattern for `{}` is a literal, a `const` of this module or `_`; to compare with anything else use `if`", self.show(&op.ty))),
+        };
+        let lit = self.expr(&e, None)?;
+        if lit.ty != op.ty {
+            return fail(pos, format!("expected `{}`, found `{}`", self.show(&op.ty), self.show(&lit.ty)));
+        }
+        if !seen.insert(lit.c.clone()) {
+            return fail(pos, "this value is already matched above");
+        }
+        let (a, b) = (self.val(op), self.val(&lit));
+        Ok(if op.ty == Int {
+            (format!("{} == {}", op.c, lit.c), self.p.eq(&a, &b))
+        } else {
+            (format!("str_eq({}, {})", op.c, lit.c), self.p.same(&a, &b, Some(1 << 56)))
+        })
     }
 
     /// Compiles an arm of a `match` that gives a value, and tells whether it leaves instead.
@@ -6115,5 +6169,5 @@ fn declares(s: &St, name: &str) -> bool {
     }
 }
 fn binds(arms: &[Arm], name: &str) -> bool {
-    arms.iter().any(|a| a.binds.iter().flatten().any(|b| b == name))
+    arms.iter().flat_map(|a| &a.pats).any(|p| matches!(&p.1, Pat::Name(_, Some(all)) if all.iter().any(|b| b == name)))
 }

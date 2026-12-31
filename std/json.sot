@@ -182,32 +182,27 @@ fn string(s: str, at: mut int) -> str! {
     if at >= s.len() { break }
     let e = s[at]
     at += 1
-    if e == '"' || e == '\\' || e == '/' {
-      out += byte(e)
-    } else if e == 'n' {
-      out += "\n"
-    } else if e == 't' {
-      out += "\t"
-    } else if e == 'r' {
-      out += "\r"
-    } else if e == 'b' {
-      out += byte(8)
-    } else if e == 'f' {
-      out += byte(12)
-    } else if e == 'u' {
-      var c1 = hex4(s, mut at)?
-      if c1 >= 0xd800 && c1 < 0xdc00 && s.len() - at >= 6 && s[at] == '\\' && s[at + 1] == 'u' {
-        var next = at + 2
-        let c2 = hex4(s, mut next)?
-        if c2 >= 0xdc00 && c2 < 0xe000 {
-          c1 = 0x10000 + (c1 - 0xd800) * 1024 + (c2 - 0xdc00)
-          at = next
+    match e {
+      '"' | '\\' | '/' => out += byte(e)
+      'n' => out += "\n"
+      't' => out += "\t"
+      'r' => out += "\r"
+      'b' => out += byte(8)
+      'f' => out += byte(12)
+      'u' => {
+        var c1 = hex4(s, mut at)?
+        if c1 >= 0xd800 && c1 < 0xdc00 && s.len() - at >= 6 && s[at] == '\\' && s[at + 1] == 'u' {
+          var next = at + 2
+          let c2 = hex4(s, mut next)?
+          if c2 >= 0xdc00 && c2 < 0xe000 {
+            c1 = 0x10000 + (c1 - 0xd800) * 1024 + (c2 - 0xdc00)
+            at = next
+          }
         }
+        if c1 >= 0xd800 && c1 < 0xe000 { c1 = 0xfffd }    // half of a pair
+        out += utf8(c1)
       }
-      if c1 >= 0xd800 && c1 < 0xe000 { c1 = 0xfffd }    // half of a pair
-      out += utf8(c1)
-    } else {
-      return err("bad JSON at byte {at - 1}", ErrorKind.Invalid)
+      _ => return err("bad JSON at byte {at - 1}", ErrorKind.Invalid)
     }
     from = at
   }
@@ -264,18 +259,13 @@ fn quote(s: str) -> str {
     if c >= 32 && c != '"' && c != '\\' { continue }
     out += s[from..i]
     from = i + 1
-    if c == '"' {
-      out += "\\\""
-    } else if c == '\\' {
-      out += "\\\\"
-    } else if c == '\n' {
-      out += "\\n"
-    } else if c == '\t' {
-      out += "\\t"
-    } else if c == '\r' {
-      out += "\\r"
-    } else {
-      out += "\\u00" + hex[c / 16..c / 16 + 1] + hex[c % 16..c % 16 + 1]
+    out += match c {
+      '"' => "\\\""
+      '\\' => "\\\\"
+      '\n' => "\\n"
+      '\t' => "\\t"
+      '\r' => "\\r"
+      _ => "\\u00" + hex[c / 16..c / 16 + 1] + hex[c % 16..c % 16 + 1]
     }
   }
   return out + s[from..] + "\""

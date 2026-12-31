@@ -1,0 +1,2 @@
+// error: `_` must be the last arm, on its own
+fn f(n: int) -> int { return match n { 1 | _ => 4 } }

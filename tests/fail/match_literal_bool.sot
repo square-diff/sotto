@@ -1,0 +1,2 @@
+// error: a pattern can be a whole number or a text
+fn f(b: bool) -> int { return match b { true => 2  false => 4 } }

@@ -434,10 +434,17 @@ pub enum Sk {
 
 #[derive(Clone, Debug)]
 pub struct Arm {
-    pub pos: Pos,
-    pub name: String,
-    pub binds: Option<Vec<String>>,
+    /// At least one.
+    pub pats: Vec<(Pos, Pat)>,
     pub body: Block,
+}
+
+#[derive(Clone, Debug)]
+pub enum Pat {
+    /// A case with the names for what is in it, a `const`, or `_`.
+    Name(String, Option<Vec<String>>),
+    /// An `Ex::Int` or `Ex::Str`.
+    Lit(E),
 }
 
 #[derive(Clone, Debug)]
@@ -985,12 +992,13 @@ impl Parser {
         self.newlines();
         let mut arms = vec![];
         while !self.eat("}") {
-            let pos = self.pos();
-            let name = self.name()?;
-            if self.is(".") {
-                return fail(pos, "a pattern is only the name of the case, like `Circle(r)`, without its enum");
+            let mut pats = vec![self.pattern()?];
+            while self.eat("|") {
+                pats.push(self.pattern()?);
             }
-            let binds = if self.eat("(") { Some(self.list(")", |p| p.name())?) } else { None };
+            if self.is(",") {
+                return fail(self.pos(), "several patterns for one arm have `|` between them, like `1 | 2 => ...`");
+            }
             self.want("=>")?;
             let body = if value {
                 let e = self.arm_value()?;
@@ -1001,13 +1009,33 @@ impl Parser {
                 vec![self.deeper(|p| p.statement())?]
             };
             // The next arm may follow on the same line, with or without a comma.
-            if !self.eat(",") && !matches!(self.peek(), T::Id(_)) {
+            if !self.eat(",") && !matches!(self.peek(), T::Id(_) | T::Int(_) | T::Str(_)) {
                 self.end_statement()?;
             }
             self.newlines();
-            arms.push(Arm { pos, name, binds, body });
+            arms.push(Arm { pats, body });
         }
         Ok((e, arms))
+    }
+
+    fn pattern(&mut self) -> R<(Pos, Pat)> {
+        let pos = self.pos();
+        if let T::Id(name) = self.peek().clone() {
+            self.next();
+            if self.is(".") {
+                return fail(pos, "a pattern is only the name of the case, like `Circle(r)`, without its enum");
+            }
+            let binds = if self.eat("(") { Some(self.list(")", |p| p.name())?) } else { None };
+            return Ok((pos, Pat::Name(name, binds)));
+        }
+        if !matches!(self.peek(), T::Int(_) | T::Float(_) | T::Str(_) | T::P("-" | "true" | "false")) {
+            return fail(pos, format!("expected a pattern, found {}", describe(self.peek())));
+        }
+        let e = self.unary()?;
+        if self.is("..") || !matches!(e.k, Ex::Int(_) | Ex::Str(_)) {
+            return fail(pos, "a pattern can be a whole number or a text without values in it, like `3`, `'a'` or `\"yes\"`; for anything else use `if`");
+        }
+        Ok((pos, Pat::Lit(e)))
     }
 
     /// Braces around it are allowed, as they are needed in an `if` and in the arms of other `match`es.

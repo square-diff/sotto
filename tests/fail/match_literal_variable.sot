@@ -1,0 +1,2 @@
+// error: a pattern for `int` is a literal, a `const` of this module or `_`
+fn f(n: int, m: int) -> int { return match n { m => 2  _ => 4 } }

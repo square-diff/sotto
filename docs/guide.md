@@ -74,7 +74,8 @@ test "hash" { assert sha.hash("abc").starts_with("ba7816bf") }
   Use `+% -% *%` to wrap.
 - `if` and `match` can give a value, one expression per branch: `let s = if n == 1 { "day" } else { "days" }`. In such a `match` an arm can also leave:
   `let n = match parse_line(s) { ok(n) => n  err(why) => return err("line {i}: {why}") }`, or with `break`, `continue` or `panic("...")`. For more than one expression, use a function.
-- `match` works on enums, `some(x)`/`none`, `ok(x)`/`err(msg)` or `err(msg, kind)`. For ints and strings use `if`. For `void!` write `ok => ...`.
+- `match` works on enums, `some(x)`/`none`, `ok(x)`/`err(msg)` or `err(msg, kind)`. For `void!` write `ok => ...`. It also works on ints and strings, with literals or a `const`, and `_` last:
+  `match cmd { "add" | "new" => add(args)  "list" => list()  _ => return err("unknown command {cmd}") }`. For ranges, floats and bools use `if`.
 - Operators go at the end of a line, not the start of the next.
 - `==` compares whole values, arrays, maps, structs and enums included: `assert xs == [1, 2]`, `x == none`.
   A `T!` cannot be compared: `assert (f() ?? 0) == 1`, or `match` it to look at the error.

@@ -1,0 +1,82 @@
+// `match` on numbers and texts, and arms for several cases.
+const LIMIT = 100
+const LOW = -9223372036854775808
+const HELP = "help"
+enum Color { Red, Green, Blue }
+enum Shape { Circle(int), Rect(int, int), Empty }
+
+fn command(args: [str]) -> str {
+  if args.len() == 0 { return "none" }
+  match args[0] {
+    "add" | "new" => return "adds {args.len() - 1}"
+    HELP | "-h" | "" => return "helps"
+    r"\d" => return "raw"
+    "a\nb" => { return "two lines" }
+    _ => return "unknown {args[0]}"
+  }
+}
+fn escape(c: int) -> str {
+  return match c { '\n' => "\\n"  '\t' => "\\t", '"' | '\\' => "\\" + byte(c)
+    _ => byte(c) }
+}
+fn number(n: int) -> str {
+  return match n {
+    0 => "zero"
+    1 | 2 | 0x03 => "few"
+    -1 => "minus one"
+    LIMIT => "limit"
+    LOW => "lowest"
+    9223372036854775807 => "highest"
+    _ => "other"
+  }
+}
+fn warm(c: Color) -> bool { return match c { Red => true  Green | Blue => false } }
+fn corners(s: Shape) -> int { return match s { Circle(_) | Empty => 0  Rect(_, _) => 4 } }
+fn any(o: int?) -> int { return match o { some(_) | none => 7 } }
+
+// The prover knows what each arm rules out.
+fn divide(a: int, b: int) -> int {
+  return match b { 0 | -1 => 0  _ => a / b }
+}
+fn days(month: int) -> int
+  requires 1 <= month && month <= 12
+  ensures 28 <= result && result <= 31
+{
+  let n = match month { 2 => 28  4 | 6 | 9 | 11 => 30  _ => 31 }
+  prove n >= 28 && n <= 31
+  match month {
+    2 => { prove month == 2 && n == 28 }
+    4 | 6 => { prove month <= 6 }
+    _ => { prove month != 2 && month != 4 && month != 6 }
+  }
+  return n
+}
+fn changes(start: int) -> int {
+  var n = start
+  match n {
+    1 => n = 2
+    2 => n = 3
+    _ => { }
+  }
+  return n
+}
+fn shadow(LIMIT: int) -> int { return match LIMIT { 1 => 10  _ => LIMIT } }
+
+fn main(io: Console) {
+  io.print([command([]), command(["add", "x"]), command(["new"]), command(["help"]), command(["-h"]), command([""]), command(["\\d"]), command(["a\nb"]), command(["ad"])].join(","))
+  io.print([escape('\n'), escape('\t'), escape('"'), escape('\\'), escape('a')].join(" "))
+  var out: [str] = []
+  for n in [0, 1, 2, 3, -1, 100, LOW, 9223372036854775807, 4] { out.push(number(n)) }
+  io.print(out.join(","))
+  io.print("{warm(Color.Red)} {warm(Color.Green)} {warm(Color.Blue)} {corners(Shape.Circle(1))} {corners(Shape.Rect(1, 2))} {corners(Shape.Empty)} {any(none)}")
+  io.print("{divide(7, 0)} {divide(7, -1)} {divide(7, 2)} {days(2)} {days(11)} {days(12)} {changes(1)} {changes(2)} {changes(5)} {shadow(1)} {shadow(100)}")
+  // The value is worked out once.
+  var xs = [3, 4]
+  match xs.pop() ?? 0 { 3 => io.print("three"), 4 => io.print("four {xs.len()}"), _ => io.print("?") }
+  io.print(match "x" + "y" { "xy" => "text", _ => "no" })
+  io.print(str(max(match xs.len() {
+    1 => 5
+    -1 => 6
+    _ => 0
+  }, 1)))
+}

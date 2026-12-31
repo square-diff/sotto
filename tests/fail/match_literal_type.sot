@@ -1,0 +1,2 @@
+// error: expected `int`, found `str`
+fn f(n: int) -> int { return match n { "1" => 2  _ => 4 } }
