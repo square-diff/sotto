@@ -57,6 +57,8 @@ pub struct Module {
     pub file: String,
     /// Part of the compiler. The file name does not tell: a program can have a `std` directory too.
     pub builtin: bool,
+    /// Below a directory `vendor`: code from others, which gets no capability without a limit.
+    pub package: bool,
     pub items: Vec<(Pos, Item)>,
     /// Alias to module index.
     pub uses: HashMap<String, usize>,
@@ -216,22 +218,29 @@ pub struct Use {
     pub value: Option<String>,
 }
 /// A capability that came from a parameter of the current function, and how it was narrowed since.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Via {
     param: Option<usize>,
     steps: Vec<String>,
+    /// Whether one of the steps limits what it reaches, or was `in_full`.
+    limited: bool,
 }
 /// A call that hands over a capability, or a value that can hold one.
 struct Pass {
     pos: Pos,
     from: usize,
-    to: usize,
-    param: usize,
+    /// The function and its parameter. None for a value that is put in a struct or enum of a package.
+    to: Option<(usize, usize)>,
+    /// What gets it, and as what type, for people.
+    name: String,
+    ty: Ty,
     via: Via,
 }
 /// What `sotto audit` says of capabilities that one module gives another.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub struct Grant {
+    /// From the program itself to a package.
+    pub package: bool,
     pub to: String,
     pub function: String,
     pub index: usize,
@@ -1008,6 +1017,9 @@ impl<'a> Gen<'a> {
                 self.report(pos, format!("`{}` may hold a secret; read it with `env.secret`", name));
             }
         }
+        for (pos, msg) in self.unlimited() {
+            self.report(pos, msg);
+        }
         if !self.errors.is_empty() {
             return Err(None);
         }
@@ -1099,6 +1111,45 @@ impl<'a> Gen<'a> {
         })
     }
 
+    /// Capabilities that a package gets from the program without a limit, or with none that can be followed.
+    fn unlimited(&self) -> Vec<(Pos, String)> {
+        let mut wide: HashSet<(usize, usize)> = HashSet::new();
+        if let Some(Sym::Fn(f)) = self.names[0].get("main") {
+            wide.extend((0..self.fns[*f].params.len()).map(|n| (*f, n)));
+        }
+        let is_wide = |p: &Pass, wide: &HashSet<(usize, usize)>| !p.via.limited && p.via.param.map_or(true, |n| wide.contains(&(p.from, n)));
+        loop {
+            let new: Vec<_> = self.passes.iter().filter(|p| is_wide(p, &wide)).filter_map(|p| p.to).filter(|t| !wide.contains(t)).collect();
+            if new.is_empty() {
+                break;
+            }
+            wide.extend(new);
+        }
+        let mut out = vec![];
+        for p in self.passes.iter().filter(|p| is_wide(p, &wide)) {
+            let to_package = p.to.map_or(true, |t| self.mods[self.fns[t.0].module].package);
+            if !to_package || self.mods[self.fns[p.from].module].package {
+                continue;
+            }
+            for c in self.loose_caps(&p.ty) {
+                let how = match c {
+                    Cap::Files => "`fs.only(dir)?`",
+                    Cap::Net => "`net.none()` or `net.only(host)?`",
+                    Cap::Run => "`run.only(program)?`",
+                    Cap::Env => "`env.only([...])`",
+                    _ => continue,
+                };
+                let how = if self.one_cap(&p.ty) { format!("pass {}", how) } else { format!("pass it on its own, as {}", how) };
+                out.push((p.pos, format!("`{}` is in a package and gets `{:?}` without a limit that the compiler can see; {}", p.name, c, how)));
+            }
+        }
+        out
+    }
+    /// The capabilities in a value, without those in types of packages: they were judged when they were put there.
+    fn loose_caps(&self, t: &Ty) -> BTreeSet<Cap> {
+        self.caps_outside(t, |g, m| g.mods[m].package)
+    }
+
     /// Follows capabilities from `main` through every call, and lists the ones that go from one module to another.
     fn grants(&self) -> Vec<Grant> {
         // All the limits that each parameter can have. None at all means that no call from `main` gets there.
@@ -1125,7 +1176,8 @@ impl<'a> Gen<'a> {
             changed = false;
             for p in &self.passes {
                 let new = limits(p, &ways);
-                let all = ways.entry((p.to, p.param)).or_default();
+                let to = if let Some(t) = p.to { t } else { continue };
+                let all = ways.entry(to).or_default();
                 if all.contains(TOO_MANY) {
                     continue;
                 }
@@ -1140,11 +1192,12 @@ impl<'a> Gen<'a> {
         }
         let mut out = vec![];
         for p in &self.passes {
-            let (from, to) = (&self.fns[p.from], &self.fns[p.to]);
+            let (to, index) = if let Some(t) = p.to { t } else { continue };
+            let (from, to) = (&self.fns[p.from], &self.fns[to]);
             if from.module == to.module {
                 continue;
             }
-            let (name, _, t) = &to.params[p.param];
+            let (name, _, t) = &to.params[index];
             let caps = self.caps_in(t);
             let limited = caps.iter().any(|c| matches!(c, Cap::Files | Cap::Net | Cap::Run | Cap::Env));
             let mut all: Vec<_> = if limited { limits(p, &ways).into_iter().collect() } else { vec![] };
@@ -1152,9 +1205,10 @@ impl<'a> Gen<'a> {
                 all.push("not reached from `main`".into());
             }
             out.push(Grant {
+                package: self.mods[to.module].package && !self.mods[from.module].package,
                 to: self.mods[to.module].label(),
                 function: to.name.clone(),
-                index: p.param,
+                index,
                 param: name.clone(),
                 ty: self.show(t),
                 holds: if self.one_cap(t) { vec![] } else { caps.iter().map(|c| format!("{:?}", c)).collect() },
@@ -1166,6 +1220,27 @@ impl<'a> Gen<'a> {
         }
         out.sort();
         out
+    }
+    /// Notes that a value is put in a struct or enum of a package. `c` is its C text.
+    fn put_in(&mut self, module: usize, name: &str, t: &Ty, c: &str, e: &E) {
+        let pos = e.pos;
+        if !self.in_test && self.mods[module].package && self.has_cap(t) && !holds_nothing(e) {
+            let via = if self.one_cap(t) { self.via(c) } else { None };
+            self.passes.push(Pass { pos, from: self.current, to: None, name: name.into(), ty: t.clone(), via: via.unwrap_or_default() });
+        }
+    }
+    /// The same for a value that is stored in a place, if a part of the place belongs to a package.
+    fn stored_in(&mut self, place: &E, t: &Ty, c: &str, e: &E) {
+        let mut at = place;
+        while let Ex::Field(b, _) | Ex::Index(b, _) = &at.k {
+            if let Some(Struct(i)) = self.peek_type(b) {
+                let (module, name) = (self.structs[i].module, self.structs[i].name.clone());
+                if self.mods[module].package {
+                    return self.put_in(module, &name, t, c, e);
+                }
+            }
+            at = b;
+        }
     }
     /// Where the capability in a value came from. An optional or a result shares it with what is inside.
     fn via(&self, c: &str) -> Option<Via> {
@@ -2533,7 +2608,7 @@ impl<'a> Gen<'a> {
         for (i, (n, is_mut, t)) in self.fns[fi].params.clone().into_iter().enumerate() {
             let c = self.fresh();
             if !is_mut && self.one_cap(&t) {
-                self.from.insert(c.clone(), Via { param: Some(i), steps: vec![] });
+                self.from.insert(c.clone(), Via { param: Some(i), ..Via::default() });
             }
             let ct = self.ctype(&t);
             head.push(format!("{} {}{}", ct, if is_mut { "*" } else { "" }, c));
@@ -3306,6 +3381,7 @@ impl<'a> Gen<'a> {
                 }
                 let v = self.mutating(e, Some(&vt))?;
                 let v = self.coerce(v, &vt, e.pos)?;
+                self.stored_in(place, &vt, &v.c, e);
                 let v = self.own(v);
                 let k = self.expect(k, &kt)?;
                 let k = self.own(k);
@@ -3361,6 +3437,7 @@ impl<'a> Gen<'a> {
         let v = self.own(v);
         let (c, t, at) = self.place(place)?;
         let v = self.coerce(v, &t, e.pos)?;
+        self.stored_in(place, &t, &v.c, e);
         let new = self.val(&v);
         self.now_holds(place, &at, new);
         let v = self.take(&v);
@@ -4220,6 +4297,7 @@ impl<'a> Gen<'a> {
             }
         };
         let types = d.variants[v].1.clone();
+        let (module, name) = (d.module, d.name.clone());
         let ty = Enum(i);
         self.need(&ty);
         if types.is_empty() {
@@ -4235,6 +4313,7 @@ impl<'a> Gen<'a> {
         let mut ops = vec![];
         for (a, t) in args.iter().zip(&types) {
             let op = self.expect(&a.e, t)?;
+            self.put_in(module, &name, t, &op.c, &a.e);
             let op = self.own(op);
             ops.push(op);
         }
@@ -4329,6 +4408,7 @@ impl<'a> Gen<'a> {
                         return fail(a.e.pos, format!("field `{}` is given twice", n));
                     }
                     let op = self.expect(&a.e, &t)?;
+                    self.put_in(self.structs[i].module, &name, &t, &op.c, &a.e);
                     given[j] = Some(self.own(op));
                 }
                 let mut c = vec![];
@@ -4897,11 +4977,11 @@ impl<'a> Gen<'a> {
         if !self.in_test {
             for (n, (_, _, t)) in params.iter().enumerate() {
                 // `net.get` is listed as a use, not as something given to std/http.
-                if !self.has_cap(t) || n < skip && matches!(t, Ty::Cap(_)) {
+                if !self.has_cap(t) || n < skip && matches!(t, Ty::Cap(_)) || n >= skip && holds_nothing(&args[n - skip].e) {
                     continue;
                 }
                 let via = if self.one_cap(t) { self.via(&cs[n]) } else { None };
-                self.passes.push(Pass { pos, from: self.current, to: of, param: n, via: via.unwrap_or(Via { param: None, steps: vec![] }) });
+                self.passes.push(Pass { pos, from: self.current, to: Some((of, n)), name: name.clone(), ty: t.clone(), via: via.unwrap_or_default() });
             }
         }
         cs.insert(0, self.frame(&name, pos));
@@ -4954,6 +5034,10 @@ impl<'a> Gen<'a> {
         !self.caps_in(t).is_empty()
     }
     fn caps_in(&self, t: &Ty) -> BTreeSet<Cap> {
+        self.caps_outside(t, |_, _| false)
+    }
+    /// The same without what is inside types of modules for which `skip` holds.
+    fn caps_outside(&self, t: &Ty, skip: impl Fn(&Self, usize) -> bool) -> BTreeSet<Cap> {
         let (mut left, mut seen, mut out) = (vec![t.clone()], HashSet::new(), BTreeSet::new());
         while let Some(t) = left.pop() {
             if !seen.insert(t.clone()) {
@@ -4965,6 +5049,8 @@ impl<'a> Gen<'a> {
                 }
                 Arr(t) | Opt(t) | Res(t) | Secret(t) => left.push(*t),
                 Map(k, v) => left.extend([*k, *v]),
+                Struct(i) if skip(self, self.structs[i].module) => {}
+                Enum(i) if skip(self, self.enums[i].module) => {}
                 Struct(i) => left.extend(self.structs[i].fields.iter().map(|f| f.1.clone())),
                 Enum(i) => left.extend(self.enums[i].variants.iter().flat_map(|v| v.1.iter().cloned())),
                 _ => {}
@@ -5475,13 +5561,20 @@ impl<'a> Gen<'a> {
         let a = self.args(n, args, &types, pos)?;
         if matches!(n, "only" | "readonly" | "with_header" | "with_env" | "none") {
             let value = if cap == Cap::Env { Some(self.quoted_list(&args[0].e)) } else { a.first().map(|c| self.quoted(c)) };
-            let mut via = self.via(&r).unwrap_or(Via { param: None, steps: vec![] });
+            let mut via = self.via(&r).unwrap_or_default();
+            via.limited |= matches!(n, "only" | "none");
             via.steps.push(value.iter().fold(n.to_string(), |n, v| n + " " + v));
             if let Some(u) = self.uses.get_mut(used) {
                 u.value = value;
             }
             let op = self.narrowed(cap, &r, n, &a)?;
             self.from.insert(op.c.clone(), via);
+            return Ok(op);
+        }
+        if n == "in_full" {
+            let t = Ty::Cap(cap);
+            let op = self.made(t.clone(), &self.retain(&t, &r));
+            self.from.insert(op.c.clone(), Via { limited: true, ..self.via(&r).unwrap_or_default() });
             return Ok(op);
         }
         let mut all = vec![r.clone()];
@@ -5604,10 +5697,10 @@ impl<'a> Gen<'a> {
 pub fn cap_methods(c: Cap) -> &'static str {
     match c {
         Cap::Console => "print write error read_line read_secret",
-        Cap::Files => "read read_at read_secret write append rename remove make_dir remove_dir exists is_file is_dir is_link size modified list only readonly",
-        Cap::Net => "get send get_all send_all only none timeout with_header",
-        Cap::Run => "start only timeout with_env",
-        Cap::Env => "args get secret only",
+        Cap::Files => "read read_at read_secret write append rename remove make_dir remove_dir exists is_file is_dir is_link size modified list only readonly in_full",
+        Cap::Net => "get send get_all send_all only none in_full timeout with_header",
+        Cap::Run => "start only in_full timeout with_env",
+        Cap::Env => "args get secret only in_full",
         Cap::Clock => "now ticks sleep",
         Cap::Random => "int bytes",
         Cap::Declassify => "reveal",
@@ -5627,6 +5720,15 @@ fn mentions(e: &E, n: &str) -> bool {
     let mut found = false;
     walk(&Node::E(e), &mut |x| found |= matches!(x, Node::E(E { k: Ex::Var(v), .. }) if v == n));
     found
+}
+
+/// `none`, `[]` and `[:]`.
+fn holds_nothing(e: &E) -> bool {
+    match &e.k {
+        Ex::Arr(v) => v.is_empty(),
+        Ex::Map(v) => v.is_empty(),
+        _ => is_var(e, "none"),
+    }
 }
 
 fn is_var(e: &E, n: &str) -> bool {

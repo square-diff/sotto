@@ -233,6 +233,8 @@ fn main(io: Console, env: Env, net: Net, d: Declassify) -> void! {
 - `only(host)` limits a `Net` for good, redirects included. A host is `api.example.com`, or `http://localhost:8080` with its scheme and port.
   URLs must be `https`, except to this machine or to a host named with `http://`.
 - Give other modules only what they need: `net.only(host)`, `net.none()`, `env.only(["LANG"])`, `fs.only(dir)`.
+- Code from others goes below `vendor/`. It gets no `Files`, `Net`, `Run` or `Env` without such a limit, or the program does not compile. If a package
+  needs a file that the user names, split the path: give it `fs.only(dir)?` and the name in it. `fs.in_full()` hands over everything; only do that when no limit can work, and say why in a comment.
 - `with_header` puts a key on every request without showing it to the code that gets the `Net`. It needs a `Net` with one host.
 - To start a program, name it first: `let git = run.only("git")?`, then `let r = git.start(["status", "--short"], "")?` with
   `r.status`, `r.output` and `r.errors`. Any status is `ok`, so check it. No shell reads the arguments. The program gets no environment

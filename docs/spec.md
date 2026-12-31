@@ -347,10 +347,10 @@ fn main(io: Console, fs: Files) -> void! { ... }
 | Capability | Methods |
 |---|---|
 | `Console` | `print(s)` adds a newline, `write(s)`, `error(s)` to stderr with a newline, `read_line() -> str?` without the newline, `read_secret() -> secret str?` with terminal echo off |
-| `Files` | `read(p) -> str!`, `read_at(p, from, count) -> str!` up to `count` bytes from byte `from`, `read_secret(p) -> secret str!`, `write(p, s) -> void!`, `append(p, s) -> void!`, `rename(from, to) -> void!`, `remove(p) -> void!` (files only), `make_dir(p) -> void!`, `remove_dir(p) -> void!` (empty only), `exists(p) -> bool`, `is_file(p) -> bool`, `is_dir(p) -> bool`, `is_link(p) -> bool`, `size(p) -> int!` in bytes (files only), `modified(p) -> int!` Unix time in ms, `list(p) -> [str]!` sorted bare names, `only(dir) -> Files!`, `readonly() -> Files` |
-| `Net` | `get(url) -> Response!`, `send(method, url, headers, body) -> Response!`, `get_all(urls) -> [Response!]`, `send_all(requests) -> [Response!]`, `only(host) -> Net!`, `none() -> Net`, `timeout(ms) -> Net`, `with_header(name, value, d) -> Net!` |
-| `Run` | `start(args, input) -> Exit!`, `only(program) -> Run!`, `with_env(name, value) -> Run!`, `timeout(ms) -> Run`; macOS only |
-| `Env` | `args() -> [str]` without the program name, `get(name) -> str?`, `secret(name) -> secret str?`, `only(names) -> Env` |
+| `Files` | `read(p) -> str!`, `read_at(p, from, count) -> str!` up to `count` bytes from byte `from`, `read_secret(p) -> secret str!`, `write(p, s) -> void!`, `append(p, s) -> void!`, `rename(from, to) -> void!`, `remove(p) -> void!` (files only), `make_dir(p) -> void!`, `remove_dir(p) -> void!` (empty only), `exists(p) -> bool`, `is_file(p) -> bool`, `is_dir(p) -> bool`, `is_link(p) -> bool`, `size(p) -> int!` in bytes (files only), `modified(p) -> int!` Unix time in ms, `list(p) -> [str]!` sorted bare names, `only(dir) -> Files!`, `readonly() -> Files`, `in_full() -> Files` |
+| `Net` | `get(url) -> Response!`, `send(method, url, headers, body) -> Response!`, `get_all(urls) -> [Response!]`, `send_all(requests) -> [Response!]`, `only(host) -> Net!`, `none() -> Net`, `in_full() -> Net`, `timeout(ms) -> Net`, `with_header(name, value, d) -> Net!` |
+| `Run` | `start(args, input) -> Exit!`, `only(program) -> Run!`, `in_full() -> Run`, `with_env(name, value) -> Run!`, `timeout(ms) -> Run`; macOS only |
+| `Env` | `args() -> [str]` without the program name, `get(name) -> str?`, `secret(name) -> secret str?`, `only(names) -> Env`, `in_full() -> Env` |
 | `Clock` | `now() -> int` Unix time in ms, `ticks() -> int` monotonic ns, `sleep(ms)`, which returns at once when `ms` is not above 0 |
 | `Random` | `int(lo, hi) -> int` with both ends included, `bytes(n) -> secret str`; from the operating system's secure generator |
 | `Declassify` | `reveal(x)` turns `secret T` into `T`, and `[secret T]` into `[T]` |
@@ -371,6 +371,21 @@ fn main(io: Console, fs: Files) -> void! { ... }
 - A value with a password in a URL, like `postgres://user:password@host/db`, whatever the name.
 
 A literal name like that is a compile error, and one that is worked out at run time is a trap, whether the variable is set or not. The value is only known at run time, so that is a trap too; read `DATABASE_URL` with `secret` from the start. A secret in another form under any other name is plain text to `get`, and so is one in a file that is read with `fs.read`. If a value with such a name is no secret, `d.reveal` makes it public.
+
+### Packages
+
+A module below a directory `vendor` is a package: code from others. The program cannot give one a `Files`, `Net`, `Run` or `Env` that nothing limits:
+
+```
+error: `write_export` is in a package and gets `Files` without a limit that the compiler can see; pass `fs.only(dir)?`
+```
+
+- `only` and `none` are limits. `readonly`, `timeout` and `with_header` are not: what is left still reaches every file or host.
+- The compiler follows capabilities like the [audit](#audit) does. Where that says `limits not known`, for example for a field of a struct, the program does not compile either. A limit in the call itself always helps: `pkg.send(app.net.only(host)?)`.
+- `in_full()` gives all of a capability, for a package that needs it. It changes nothing else, and `sotto audit` lists it.
+- A struct or enum of a package is judged when the program makes it or assigns to a part of it, so it can be passed back freely. `push` into an array inside one, and a part of one passed as `mut`, are not looked at.
+- The limit is as wide as you make it: with `fs.only(".")`, a package can still read and replace everything below the current directory.
+- What packages give each other is not judged, nor is a `test`, nor a function that `main` never reaches. If the file being compiled is itself below `vendor`, only a `vendor` below its own directory counts. A copy of a module of the standard library is no package.
 
 ### Network
 
@@ -504,6 +519,7 @@ used:
   Net.only "a.example"               main.sot:5:13
 ```
 
+- If the program uses [packages](#packages), what it gives them comes first, in a list of its own: `given to packages`. In `--json` those have `"package": true`.
 - The second has a line for every parameter through which a module gets a capability from another module, the standard library included. Capabilities of `main` are followed through calls, `let`, `?`, `match` and `?? return`. The narrowing is shown in the order it was done, and `in full` means all that `main` was given. If a function is called in several ways, all are listed: `in full; or only "a.example"`.
 - What the compiler does not follow is `limits not known`: a capability from a `var`, a struct, an array, an `if` value or the result of a function. A host or directory that is not a literal or a `const` is `(decided at run time)`. `not reached from main` means that no call leads there.
 - `Files`, `Net`, `Run` and `Env` have limits; for the other capabilities only the name is shown. `timeout` is not shown as one.
