@@ -55,6 +55,7 @@ const PUNCT: &[&str] = &[
 const MAX_DEPTH: usize = 200;
 const NOT_CLOSED: &str = "this string is never closed";
 const NO_BRACE: &str = "unterminated interpolation in string";
+const BRACES: &str = "`{` in a string starts a value; for literal braces write `{{` and `}}`, or use a raw string, r#\"...\"#";
 const NEWLINE: &str = "a string cannot contain a newline; use \\n";
 const MAX_CHAIN: usize = 2000;
 
@@ -322,8 +323,13 @@ impl<'a> Lexer<'a> {
                     }
                     let brace = self.pos;
                     self.bump();
+                    // `"{\n"`, as at the start of JSON.
+                    if self.peek(0) == b'\\' && self.peek(1) != b'"' {
+                        return fail(brace, BRACES);
+                    }
                     parts.push(Part::Text(std::mem::take(&mut text)));
                     match self.run(true) {
+                        Ok(code) if code[0].0 == T::Newline => return fail(brace, format!("no value in `{{}}`: {}", BRACES)),
                         Ok(code) => parts.push(Part::Code(code)),
                         // Most likely it was not meant as code.
                         Err(e) if e.pos.line == brace.line && [NOT_CLOSED, NEWLINE, NO_BRACE].contains(&&e.msg[..]) => {
@@ -1257,7 +1263,7 @@ impl Parser {
                             let e = p.expr()?;
                             p.newlines();
                             if *p.peek() != T::Eof {
-                                return fail(p.pos(), format!("expected `}}`, found {}", describe(p.peek())));
+                                return fail(p.pos(), format!("expected `}}`, found {}; {}", describe(p.peek()), BRACES));
                             }
                             out.push(e);
                         }

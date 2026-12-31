@@ -1,0 +1,4 @@
+// error: expected `}`, found `:`; `{` in a string starts a value; for literal braces write `{{` and `}}`, or use a raw string
+fn f() -> str {
+  return "{\"id\": \"r1\"}"
+}

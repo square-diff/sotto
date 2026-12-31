@@ -1,0 +1,4 @@
+// error: `{` in a string starts a value
+fn f() -> str {
+  return "{\n  \"id\": 1\n}"
+}

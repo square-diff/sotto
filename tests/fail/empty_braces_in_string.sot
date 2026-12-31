@@ -1,0 +1,4 @@
+// error: no value in `{}`: `{` in a string starts a value
+fn f() -> str {
+  return "{}"
+}
