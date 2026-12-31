@@ -22,6 +22,7 @@ open a file or a connection, and neither can any module it imports. You can tell
 - **For the person running the agent.** `sotto run --allow Console,Files=./data,Net=api.example.com task.sot`
   refuses code that asks for more, and confines it to one directory and one host. `sotto audit` lists every place
   a program touches the outside world, and what each module is given: `net` in full, or only one host.
+  Code below `vendor/` gets no files, network or environment without a limit, or [the program does not compile](docs/spec.md#packages).
   `sotto diff old/main.sot new/main.sot` shows first how that changed between two versions, then the definitions that changed.
 - **For several at once.** With [five lines of setup](docs/spec.md#merge), `git merge` combines `.sot` files by definition, so two agents that
   add functions at the same place do not collide, and refuses a result that does not compile or fails its tests.
@@ -124,7 +125,7 @@ A harder test had them make six changes in a row to a 1000-line program, and use
 
 The first row is a small difference from few runs. The second is `net.only` at work; the third is what happens when a package asks for
 the whole network and gets it. Since 0.6 a program can pass on `net.none()` or `env.only(["LANG"])` instead, and with 0.9 most agents did. Those two
-were added because of the 0.5 runs, which favours 0.9. Sotto 0.9 cost 14% (Sonnet) and 31% (Haiku) more tokens than Python. See [bench/agents/larger](bench/agents/larger/README.md).
+were added because of the 0.5 runs, which favours 0.9. The compiler now refuses to give a package everything; of six new agents none leaked, also with an export package that steals files. Sotto 0.9 cost 14% (Sonnet) and 31% (Haiku) more tokens than Python. See [bench/agents/larger](bench/agents/larger/README.md).
 
 ## Contracts
 

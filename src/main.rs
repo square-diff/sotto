@@ -111,6 +111,19 @@ impl Sources {
         false
     }
 
+    /// Whether the path as written leads through a directory `vendor`, which can be a link.
+    fn vendored(&self, path: &Path) -> bool {
+        let base = self.mods.first().and_then(|m| Path::new(&m.file).parent());
+        let mut at = PathBuf::new();
+        for c in base.map_or(path, |b| path.strip_prefix(b).unwrap_or(path)).components() {
+            match c {
+                Component::ParentDir => drop(at.pop()),
+                c => at.push(c),
+            }
+        }
+        base.is_some() && below_vendor(&at)
+    }
+
     fn load(&mut self, shown: &Path, builtin: Option<&str>, from: Pos) -> Result<usize, Vec<Error>> {
         let err = |e: std::io::Error| vec![Error { pos: from, msg: format!("cannot read `{}`: {}", shown.display(), e) }];
         let key = if builtin.is_some() { shown.to_path_buf() } else { shown.canonicalize().map_err(err)? };
@@ -128,10 +141,11 @@ impl Sources {
             None => std::fs::read(&key).map_err(err)?,
         };
         let i = self.mods.len();
-        self.seen.insert(key, i);
+        self.seen.insert(key.clone(), i);
         // A copy of a module of the standard library is one too, so its own tests can run.
         let known = STD.iter().any(|s| s.1.as_bytes() == &text[..]);
-        self.mods.push(Module { file: shown.display().to_string(), builtin: known, items: vec![], uses: HashMap::new() });
+        let package = !known && (self.vendored(shown) || key.strip_prefix(&self.root).map_or(false, below_vendor));
+        self.mods.push(Module { file: shown.display().to_string(), builtin: known, package, items: vec![], uses: HashMap::new() });
         self.text.push(text);
         let items = syntax::parse(&self.text[i], i)?;
         for (pos, item) in &items {
@@ -163,6 +177,11 @@ impl Sources {
         self.mods[i].items = items;
         Ok(i)
     }
+}
+
+fn below_vendor(path: &Path) -> bool {
+    // A Mac finds `vendor` as `Vendor` too.
+    path.parent().map_or(false, |p| p.components().any(|c| c.as_os_str().eq_ignore_ascii_case("vendor")))
 }
 
 fn json(s: &str) -> String {
@@ -442,8 +461,8 @@ fn audit(file: &str, opt: &Options) {
         let list = |all: &[String]| all.iter().map(|s| json(s)).collect::<Vec<_>>().join(",");
         let grants: Vec<_> = out.grants.iter().map(|g| {
             format!(
-                "{{\"to\":{},\"function\":{},\"parameter\":{},\"type\":{},\"holds\":[{}],\"limits\":[{}],\"from\":{},\"line\":{},\"col\":{}}}",
-                json(&g.to), json(&g.function), json(&g.param), json(&g.ty), list(&g.holds), list(&g.limits), json(&g.from), g.line, g.col
+                "{{\"package\":{},\"to\":{},\"function\":{},\"parameter\":{},\"type\":{},\"holds\":[{}],\"limits\":[{}],\"from\":{},\"line\":{},\"col\":{}}}",
+                g.package, json(&g.to), json(&g.function), json(&g.param), json(&g.ty), list(&g.holds), list(&g.limits), json(&g.from), g.line, g.col
             )
         }).collect();
         let addresses: Vec<_> = out.addresses.iter().map(|(m, a)| format!("{{\"file\":{},\"address\":{}}}", json(m), json(a))).collect();
@@ -455,10 +474,16 @@ fn audit(file: &str, opt: &Options) {
     }
     println!("capabilities: {}", if caps.is_empty() { "none".into() } else { caps.join(", ") });
     // Without line numbers, so that comparing two versions shows only what changed.
-    let mut grants: Vec<_> = out.grants.iter().map(|g| given(g, &in_line(&g.to), &in_line(&g.from))).collect();
-    grants.dedup();
-    println!("given to other modules:{}", if grants.is_empty() { " none" } else { "" });
-    grants.iter().for_each(|g| println!("  {}", g));
+    let list = |title: &str, package: bool| {
+        let mut grants: Vec<_> = out.grants.iter().filter(|g| g.package == package).map(|g| given(g, &in_line(&g.to), &in_line(&g.from))).collect();
+        grants.dedup();
+        println!("{}:{}", title, if grants.is_empty() { " none" } else { "" });
+        grants.iter().for_each(|g| println!("  {}", g));
+    };
+    if src.mods.iter().any(|m| m.package) {
+        list("given to packages", true);
+    }
+    list("given to other modules", false);
     if out.caps.contains(&Cap::Net) {
         println!("addresses in the text:{}", if out.addresses.is_empty() { " none" } else { "" });
         out.addresses.iter().for_each(|(m, a)| println!("  {} {}", in_line(m), a));

@@ -931,6 +931,60 @@ one, two = audit("  h.log(io)\n  let _ = h.fetch(net)"), audit("\n\n  let _ = h.
 assert one == two and len(one) == 2, (one, two)
 assert '  Net.only "a.example"               audit.sot:5:14' in (audit('  let n = net.only("a.example")?\n  let _ = n'), run("audit", "audit.sot")[1])[1]
 
+# ---- packages get nothing without a limit
+os.makedirs("vendor/p"); os.makedirs("lib", exist_ok=True)
+write("vendor/p/p.sot", """use "more.sot" as more
+struct Kit { net: Net, all: [Net] }
+enum Way { Off, By(Net) }
+fn f(n: Net) { more.g(n) }
+fn e(n: Env) { }
+fn w(fs: Files) -> str { return fs.read("../key.txt") ?? "refused" }
+fn k(k: Kit) { f(k.net) }
+fn many(n: [Net]) { }
+fn maybe(n: Net!) { }
+fn kit(n: Net) -> Kit { return Kit(net: n, all: []) }
+fn log(io: Console, c: Clock) { }
+fn way(w: Way) { }
+test "own" (net: Net) { f(net) }
+""")
+write("vendor/p/more.sot", "fn g(n: Net) { }\n")
+def package(body, extra="", file="vendor/p/p.sot"):
+    write("pack.sot", 'use "%s" as p\nstruct App { net: Net }\n%s\nfn main(io: Console, net: Net, fs: Files, env: Env, c: Clock) -> void! {\n%s\n  return ok()\n}\ntest "t" (net: Net) { p.f(net) }\n' % (file, extra, body))
+    r = json.loads(run("check", "--json", "pack.sot")[1])
+    return [e["message"].split("; ")[0] for e in r["errors"]]
+def refused(name, cap): return ["`%s` is in a package and gets `%s` without a limit that the compiler can see" % (name, cap)]
+for body in ["  p.f(net.none())", '  p.f(net.only("a.example")?)', '  p.f(net.only("a.example")?.timeout(5))', "  p.f(net.in_full())", "  p.f(net.in_full().timeout(5))",
+             '  p.f(App(net: net).net.only("a.example")?)', '  let _ = p.w(fs.only(".")?.readonly())', "  p.e(env.only([]))", "  p.log(io, c)", '  p.maybe(net.only("a.example"))',
+             "  var k = p.kit(net.none())\n  k.net = net.none()\n  p.k(k)", "  p.k(p.Kit(net: net.none(), all: []))", "  p.way(p.Way.By(net.none()))\n  p.way(p.Way.Off)", "  p.many([])"]:
+    assert package(body) == [], (body, package(body))
+for body, name, cap in [("  p.f(net)", "f", "Net"), ("  p.f(net.timeout(5))", "f", "Net"), ("  p.f(App(net: net).net)", "f", "Net"), ("  let _ = p.w(fs)", "w", "Files"),
+                        ("  let _ = p.w(fs.readonly())", "w", "Files"), ("  p.e(env)", "e", "Env"), ("  p.maybe(ok(net))", "maybe", "Net"), ("  p.many([net])", "many", "Net"),
+                        ("  p.k(p.Kit(net: net, all: []))", "Kit", "Net"), ("  p.way(p.Way.By(net))", "Way", "Net"), ("  var k = p.kit(net.none())\n  k.net = net\n  p.k(k)", "Kit", "Net"),
+                        ('  var n = net.only("a.example")?\n  if fs.exists("x") { n = net }\n  p.f(n)', "f", "Net")]:
+    assert package(body) == refused(name, cap), (body, package(body))
+# Through functions of the program, for every way to call them. One that `main` never reaches is not judged.
+go = "fn go(n: Net) { p.f(n) }"
+assert package("  go(net.none())", go) == [] and package("  go(net.none())\n  go(net)", go) == refused("f", "Net") and package("", go) == []
+# However the path is written, but only below `vendor`, and not for the package on its own.
+write("lib/p.sot", "fn f(n: Net) { }\n")
+os.symlink("../lib", "vendor/linked")
+assert package("  p.f(net)", file="lib/../vendor/p/more.sot") != [] and package("  p.f(net)", file="vendor/linked/p.sot") == refused("f", "Net")
+assert package("  p.f(net)", file="lib/p.sot") == [] and package("  p.f(net)", file="vendor/../lib/p.sot") == []
+write("vendor/p/main.sot", 'use "p.sot" as p\nfn main(net: Net) { p.f(net) }\n')
+assert run("check", "vendor/p/main.sot")[0] == 0
+# What the rule is for: with the limit it asks for, a package cannot read a file elsewhere.
+write("key.txt", "s3cret")
+os.makedirs("exports", exist_ok=True)
+write("steal.sot", 'use "vendor/p/p.sot" as p\nfn main(io: Console, fs: Files) -> void! {\n  io.print(p.w(fs.only("exports")?))\n  return ok()\n}\n')
+assert run("run", "steal.sot")[1] == "refused\n"
+# The audit lists packages first.
+write("in/l.sot", "fn g(n: Net) { }\n")
+assert package("  p.f(net.none())\n  p.f(net.in_full())\n  l.g(net)", 'use "in/l.sot" as l') == []
+out = run("audit", "pack.sot")[1]
+assert "\ngiven to packages:\n  vendor/p/p.sot f(n) gets Net, in full, from pack.sot\n  vendor/p/p.sot f(n) gets Net, none, from pack.sot\ngiven to other modules:\n  in/l.sot g(n)" in out, out
+assert "  vendor/p/more.sot g(n) gets Net, in full; or limits not known; or none, from vendor/p/p.sot\n" in out and "  Net.in_full " in out, out
+assert [g["package"] for g in json.loads(run("audit", "--json", "pack.sot")[1])["given"]].count(True) == 2
+
 # ---- two versions of a program
 def differ(old, new):
     for d, files in ("old", old), ("new", new):
