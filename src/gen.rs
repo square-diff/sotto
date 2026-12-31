@@ -49,6 +49,7 @@ enum Sym {
     Const(E),
     Struct(usize),
     Enum(usize),
+    Interface(usize),
     Fn(usize),
 }
 
@@ -95,6 +96,20 @@ struct EnumDef {
     name: String,
     module: usize,
     variants: Vec<(String, Vec<Ty>)>,
+}
+/// What a generic function can ask of a type.
+struct InterfaceDef {
+    name: String,
+    /// The type that `Self` is in them.
+    own: Ty,
+    fns: Vec<Signature>,
+}
+#[derive(Clone)]
+struct Signature {
+    pos: Pos,
+    name: String,
+    params: Vec<(String, bool, Ty)>,
+    ret: Ty,
 }
 #[derive(Clone)]
 struct FnDef {
@@ -263,6 +278,13 @@ pub struct Gen<'a> {
     generics: HashMap<usize, Generic<'a>>,
     /// The structs that stand for type parameters.
     opaque: HashSet<usize>,
+    interfaces: Vec<InterfaceDef>,
+    /// The built-in interface `Ordered`.
+    ordered: usize,
+    /// For a type parameter with an interface: which one, and functions without a body that stand for those in it.
+    limits: HashMap<usize, (usize, HashMap<String, usize>)>,
+    /// Types that were found to fit an interface.
+    fitting: HashSet<(Ty, usize)>,
     /// What the type parameters mean in the function being generated.
     given: Vec<(String, Ty)>,
     /// The version of a generic function for some types, and those that still need a body.
@@ -508,6 +530,10 @@ pub fn generate(mods: &[Module], testing: bool, doubt: bool, quick: bool, limits
         fns: vec![],
         generics: HashMap::new(),
         opaque: HashSet::new(),
+        interfaces: vec![],
+        ordered: 0,
+        limits: HashMap::new(),
+        fitting: HashSet::new(),
         given: vec![],
         versions: HashMap::new(),
         queue: vec![],
@@ -575,7 +601,7 @@ impl<'a> Gen<'a> {
             let mut names = HashMap::new();
             for (pos, item) in &m.items {
                 if let Item::Const { name, private: true, .. } | Item::Struct { name, private: true, .. }
-                | Item::Enum { name, private: true, .. } | Item::Fn { name, private: true, .. } = item
+                | Item::Enum { name, private: true, .. } | Item::Interface { name, private: true, .. } | Item::Fn { name, private: true, .. } = item
                 {
                     self.private.insert((self.names.len(), name.clone()));
                 }
@@ -601,6 +627,10 @@ impl<'a> Gen<'a> {
                         self.enums.push(EnumDef { name: name.clone(), module: self.names.len(), variants: vec![] });
                         (name, Sym::Enum(self.enums.len() - 1))
                     }
+                    Item::Interface { name, .. } => {
+                        self.interfaces.push(InterfaceDef { name: name.clone(), own: Bad, fns: vec![] });
+                        (name, Sym::Interface(self.interfaces.len() - 1))
+                    }
                     Item::Fn { name, is_test, requires, ensures, .. } => {
                         let (module, requires, ensures) = (self.names.len(), requires.clone(), ensures.clone());
                         self.fns.push(FnDef { name: name.clone(), of: self.fns.len(), params: vec![], ret: Void, pos: *pos, module, requires, ensures });
@@ -621,9 +651,12 @@ impl<'a> Gen<'a> {
         self.error_kind = self.enums.len();
         let variants = ERROR_KINDS.iter().map(|n| (n.to_string(), vec![])).collect();
         self.enums.push(EnumDef { name: "ErrorKind".into(), module: usize::MAX, variants });
+        self.ordered = self.interfaces.len();
         for (names, m) in self.names.iter_mut().zip(mods) {
-            if !m.uses.contains_key("ErrorKind") {
-                names.entry("ErrorKind".into()).or_insert(Sym::Enum(self.error_kind));
+            for (name, sym) in [("ErrorKind", Sym::Enum(self.error_kind)), ("Ordered", Sym::Interface(self.ordered))].iter() {
+                if !m.uses.contains_key(*name) {
+                    names.entry(name.to_string()).or_insert(sym.clone());
+                }
             }
         }
         // Any type can name a generic struct, so their type parameters come first.
@@ -631,7 +664,7 @@ impl<'a> Gen<'a> {
         for (mi, m) in mods.iter().enumerate() {
             for (pos, item) in &m.items {
                 if let Item::Struct { name, types, .. } = item {
-                    self.type_params(types, mi, *pos);
+                    self.type_params(types.iter(), mi, *pos);
                     let args: Vec<Ty> = std::mem::take(&mut self.given).into_iter().map(|t| t.1).collect();
                     if !args.is_empty() {
                         self.kinds.insert((si, args.clone()), si);
@@ -640,6 +673,39 @@ impl<'a> Gen<'a> {
                         self.structs[si].generic = true;
                     }
                     si += 1;
+                }
+            }
+        }
+        let own = self.unknown_type("Self", 0, Pos::default());
+        let params = vec![("a".to_string(), false, own.clone()), ("b".to_string(), false, own.clone())];
+        let before = Signature { pos: Pos::default(), name: "before".into(), params, ret: Bool };
+        self.interfaces.push(InterfaceDef { name: "Ordered".into(), own, fns: vec![before] });
+        let mut ii = 0;
+        for (mi, m) in mods.iter().enumerate() {
+            self.module = mi;
+            for (pos, item) in &m.items {
+                if let Item::Interface { name, fns, .. } = item {
+                    let own = self.unknown_type("Self", mi, *pos);
+                    self.given = vec![("Self".into(), own.clone())];
+                    let mut all: Vec<Signature> = vec![];
+                    if fns.is_empty() {
+                        self.report(*pos, format!("`{}` asks for nothing; an interface needs at least one function", name));
+                    }
+                    for (pos, n, params, ret) in fns {
+                        if all.iter().any(|s| s.name == *n) || n == "_" {
+                            self.report(*pos, format!("function `{}` cannot be declared twice", n));
+                        }
+                        let params: Vec<_> = params.iter().map(|p| (p.name.clone(), false, self.ty_or_bad(&p.ty))).collect();
+                        if !matches!(params.first(), Some((_, _, t)) if *t == own || *t == Bad) {
+                            self.report(*pos, format!("the first parameter of `{}` must be a `Self`, the type that fits the interface, as it is called like `x.{0}()`", n));
+                        }
+                        let ret = self.result_ty(ret);
+                        all.push(Signature { pos: *pos, name: n.clone(), params, ret });
+                    }
+                    self.given.clear();
+                    self.interfaces[ii].own = own;
+                    self.interfaces[ii].fns = all;
+                    ii += 1;
                 }
             }
         }
@@ -680,7 +746,14 @@ impl<'a> Gen<'a> {
                         ei += 1;
                     }
                     Item::Fn { name, types, params, ret, is_test, body, .. } => {
-                        self.type_params(types, mi, *pos);
+                        self.type_params(types.iter().map(|t| &t.0), mi, *pos);
+                        for (n, limit) in types {
+                            if let Some(limit) = limit {
+                                if let Err(e) = self.limit(n, limit, *pos) {
+                                    self.report(e.pos, e.msg);
+                                }
+                            }
+                        }
                         let mut out: Vec<(String, bool, Ty)> = vec![];
                         for p in params {
                             if p.name != "_" && out.iter().any(|q| q.0 == p.name) {
@@ -697,11 +770,7 @@ impl<'a> Gen<'a> {
                             self.changers.insert(name.clone());
                         }
                         self.fns[fi].params = out;
-                        self.fns[fi].ret = match ret {
-                            None => Void,
-                            Some(TyEx::Name(None, n, _)) if n == "void" => Void,
-                            Some(t) => self.ty_or_bad(t),
-                        };
+                        self.fns[fi].ret = self.result_ty(ret);
                         let types = std::mem::take(&mut self.given);
                         for (n, t) in &types {
                             let d = &self.fns[fi];
@@ -740,6 +809,11 @@ impl<'a> Gen<'a> {
                     format!("struct `{}` is recursive: it contains itself; go through an array, map or enum", s.name),
                 );
                 self.report(pos, msg);
+            }
+        }
+        for s in self.interfaces.iter().flat_map(|i| i.fns.clone()).collect::<Vec<_>>() {
+            if s.params.iter().map(|p| &p.2).chain([&s.ret]).any(|t| self.has_cap(t)) {
+                self.report(s.pos, format!("`{}` takes or gives a capability, which a function in an interface cannot; call such a function by name, so that `sotto audit` shows it", s.name));
             }
         }
         for (pos, i) in self.asked.take().unwrap() {
@@ -1197,6 +1271,14 @@ impl<'a> Gen<'a> {
         })
     }
 
+    fn result_ty(&mut self, t: &Option<TyEx>) -> Ty {
+        match t {
+            None => Void,
+            Some(TyEx::Name(None, n, _)) if n == "void" => Void,
+            Some(t) => self.ty_or_bad(t),
+        }
+    }
+
     fn ty(&mut self, t: &TyEx) -> R<Ty> {
         Ok(match t {
             TyEx::Name(None, n, _) if self.given.iter().any(|g| g.0 == *n) => {
@@ -1319,6 +1401,7 @@ impl<'a> Gen<'a> {
         match self.names[m].get(n) {
             Some(Sym::Struct(i)) => Ok(Struct(*i)),
             Some(Sym::Enum(i)) => Ok(Enum(*i)),
+            Some(Sym::Interface(_)) => fail(pos, format!("`{}` is an interface, not a type; take any type that fits it with `fn f<T: {0}>(x: T)`. For different types in one list, use an enum", n)),
             _ => fail(pos, format!("unknown type `{}`{}", n, hint)),
         }
     }
@@ -4082,6 +4165,7 @@ impl<'a> Gen<'a> {
             (Opt(_), _) | (_, Opt(_)) => "; unwrap the optional with `??`, `?` or `match`",
             (Res(_), _) | (_, Res(_)) => "; unwrap the result with `?`, `??` or `match`",
             _ if eq && at == bt => "; it holds a secret, a result, a function or a capability",
+            (Struct(i), _) if cmp && at == bt && self.opaque.contains(i) => "; with an interface, as in `<T: Ordered>`, write `a.before(b)`",
             _ => "",
         };
         fail(pos, format!("`{}` does not work on `{}` and `{}`{}", op, self.show(&a.ty), self.show(&b.ty), hint))
@@ -4260,6 +4344,7 @@ impl<'a> Gen<'a> {
                 Ok(Op { v, ..self.made(Struct(i), &text) })
             }
             Sym::Enum(i) => fail(pos, format!("name a variant, like `{}.{}`", self.enums[i].name, self.enums[i].variants[0].0)),
+            Sym::Interface(i) => fail(pos, format!("`{}` is an interface, so there is nothing to call or make", self.interfaces[i].name)),
             Sym::Const(_) => fail(pos, "a const cannot be called"),
         }
     }
@@ -4277,7 +4362,7 @@ impl<'a> Gen<'a> {
             "takes a capability"
         } else {
             let ty = Func(d.params.iter().map(|p| p.2.clone()).collect(), Box::new(d.ret.clone()));
-            self.calls.insert((self.current, i));
+            self.calls.insert((self.fns[self.current].of, i));
             self.need(&ty);
             return Ok(Op { c: format!("f{}", i), ty, owned: false, stable: true, v: Some(Lin::int(i as i128)) });
         };
@@ -4410,6 +4495,13 @@ impl<'a> Gen<'a> {
             self.plain_type(of, n, &t, pos)?;
             given.push(t);
         }
+        for ((n, own), t) in types.iter().zip(&given) {
+            if let Some(i) = self.limit_of(own) {
+                if let Err(why) = self.fits_interface(t, i) {
+                    return fail(pos, format!("`{}` of `{}` would be `{}`, which does not fit `{}`: {}", n, of, self.show(t), self.interfaces[i].name, why));
+                }
+            }
+        }
         Ok(given)
     }
     /// The version of a function for these arguments, and for the type of the value before the dot if it is called as a method.
@@ -4429,6 +4521,10 @@ impl<'a> Gen<'a> {
             format!("cannot tell what `{{T}}` of `{}` is here; say what it gives, like `let x: {} = ...`", d.name, self.show(&d.ret))
         };
         let given = self.infer(&d.name, &types, first.map(|t| (&d.params[0].2, t)), &pairs, want.map(|t| (&d.ret, t)), &unclear, pos)?;
+        self.version_for(i, types, given, pos)
+    }
+    fn version_for(&mut self, i: usize, types: Vec<(String, Ty)>, given: Vec<Ty>, pos: Pos) -> R<usize> {
+        let d = self.fns[i].clone();
         if let Some(n) = self.versions.get(&(i, given.clone())) {
             return Ok(*n);
         }
@@ -4520,8 +4616,131 @@ impl<'a> Gen<'a> {
             _ => {}
         }
     }
+    /// A struct that nothing is known of.
+    fn unknown_type(&mut self, name: &str, module: usize, pos: Pos) -> Ty {
+        let i = self.structs.len();
+        self.opaque.insert(i);
+        // One field that nothing can name, as an empty struct would be equal to every other.
+        let fields = vec![(String::new(), Str)];
+        self.structs.push(StructDef { name: name.into(), label: name.into(), module, private: vec![], pos, fields, args: vec![], of: i, generic: true });
+        Struct(i)
+    }
+    /// Reads the interface in `<T: Ordered>`. While the body is checked, its functions are methods of `T`.
+    fn limit(&mut self, name: &str, limit: &TyEx, pos: Pos) -> R<()> {
+        let (m, n, pos) = match limit {
+            TyEx::Name(None, n, pos) => (self.module, n, *pos),
+            TyEx::Name(Some(a), n, pos) => match self.mods[self.module].uses.get(a) {
+                Some(m) => (*m, n, *pos),
+                None => return fail(*pos, format!("unknown module `{}`", a)),
+            },
+            _ => return fail(pos, format!("what `{}` has to fit must be the name of an interface, like `Ordered`", name)),
+        };
+        self.visible(m, n, pos)?;
+        let i = match self.names[m].get(n) {
+            Some(Sym::Interface(i)) => *i,
+            _ => {
+                let all = self.names[m].iter().filter(|n| matches!(n.1, Sym::Interface(_))).map(|n| &n.0[..]);
+                return fail(pos, format!("`{}` is not an interface{}", n, closest(n, all)));
+            }
+        };
+        let own = match self.given.iter().find(|g| g.0 == name) {
+            Some((_, Struct(own))) => *own,
+            _ => return Ok(()),
+        };
+        let mut fns = HashMap::new();
+        for s in self.wanted(i, &Struct(own)) {
+            let of = self.fns.len();
+            fns.insert(s.name.clone(), of);
+            self.fns.push(FnDef { name: s.name, of, params: s.params, ret: s.ret, pos: s.pos, module: self.module, requires: vec![], ensures: vec![] });
+        }
+        self.limits.insert(own, (i, fns));
+        Ok(())
+    }
+    /// The functions that an interface asks of the type `t`.
+    fn wanted(&mut self, interface: usize, t: &Ty) -> Vec<Signature> {
+        let found = [(self.interfaces[interface].own.clone(), t.clone())].iter().cloned().collect();
+        let mut all = self.interfaces[interface].fns.clone();
+        for s in &mut all {
+            s.params.iter_mut().for_each(|p| p.2 = self.fill(&p.2, &found));
+            s.ret = self.fill(&s.ret, &found);
+        }
+        all
+    }
+    fn limit_of(&self, t: &Ty) -> Option<usize> {
+        if let Struct(i) = t { self.limits.get(i).map(|l| l.0) } else { None }
+    }
+    /// Whether the module of a type has all functions that an interface asks for. If not, says why.
+    fn fits_interface(&mut self, t: &Ty, interface: usize) -> Result<(), String> {
+        // Types that hold one another would otherwise be looked at exponentially often.
+        if self.fitting.contains(&(t.clone(), interface)) {
+            return Ok(());
+        }
+        for s in self.wanted(interface, t) {
+            if matches!(t, Int | Float | Str) && s.name == "before" && s.ret == Bool && s.params.len() == 2 && s.params[1].2 == *t {
+                continue;
+            }
+            let text = self.signature(&s.name, &s.params, &s.ret);
+            let (i, module) = match self.own_method(t, &s.name) {
+                Some(m) => m,
+                None => {
+                    return Err(match t {
+                        Struct(i) if self.opaque.contains(i) => format!("it needs `{}`, so give `{}` an interface that has it", text, self.show(t)),
+                        Struct(_) | Enum(_) if *t != Enum(self.error_kind) => {
+                            let module = if let Struct(i) = t { self.structs[*i].module } else if let Enum(i) = t { self.enums[*i].module } else { 0 };
+                            format!("`{}`, which defines it, has no `{}`", self.mods[module].file, text)
+                        }
+                        _ => format!("it needs `{}`, and only structs and enums have functions of their own; `int`, `float` and `str` have `before`", text),
+                    })
+                }
+            };
+            if let Struct(i) = t {
+                if self.structs[*i].fields.iter().any(|f| f.0 == s.name && matches!(f.1, Func(..))) {
+                    return Err(format!("its field `{}` goes before a function of that name", s.name));
+                }
+            }
+            if self.private.contains(&(module, s.name.clone())) {
+                return Err(format!("`{}` is private", s.name));
+            }
+            if !self.fns[i].requires.is_empty() {
+                return Err(format!("`{}` has a `requires`, which the interface does not tell of", s.name));
+            }
+            let d = self.fns[i].clone();
+            let same = match self.told_by(i, t) {
+                Some((types, given)) => {
+                    for ((_, own), t) in types.iter().zip(&given) {
+                        if let Some(i) = self.limit_of(own) {
+                            self.fits_interface(t, i).map_err(|why| format!("its `{}` needs `{}` to fit `{}`: {}", s.name, self.show(t), self.interfaces[i].name, why))?;
+                        }
+                    }
+                    let found = types.into_iter().map(|t| t.1).zip(given).collect();
+                    let params: Vec<_> = d.params.iter().map(|p| (p.1, self.fill(&p.2, &found))).collect();
+                    self.fill(&d.ret, &found) == s.ret && params.len() == s.params.len() && params.iter().zip(&s.params).all(|(p, q)| !p.0 && p.1 == q.2)
+                }
+                None => false,
+            };
+            if !same {
+                return Err(format!("it needs `{}`, not `{}`", text, self.signature(&d.name, &d.params, &d.ret)));
+            }
+        }
+        self.settle();
+        self.fitting.insert((t.clone(), interface));
+        Ok(())
+    }
+    /// The type parameters of a function and what they are for a first argument of this type, if that tells all of them.
+    fn told_by(&self, i: usize, t: &Ty) -> Option<(Vec<(String, Ty)>, Vec<Ty>)> {
+        let types = self.generics.get(&i).map_or(vec![], |g| g.types.clone());
+        let mut found = HashMap::new();
+        self.fit(&self.fns[i].params[0].2, t, &mut found);
+        let given = types.iter().map(|t| found.get(&t.1).cloned()).collect::<Option<Vec<_>>>()?;
+        Some((types, given))
+    }
+    fn signature(&self, name: &str, params: &[(String, bool, Ty)], ret: &Ty) -> String {
+        let params: Vec<_> = params.iter().map(|p| format!("{}: {}{}", p.0, if p.1 { "mut " } else { "" }, self.show(&p.2))).collect();
+        let ret = if *ret == Void { String::new() } else { format!(" -> {}", self.show(ret)) };
+        format!("fn {}({}){}", name, params.join(", "), ret)
+    }
     /// Declares the names in `fn f<T, U>`.
-    fn type_params(&mut self, names: &[String], module: usize, pos: Pos) {
+    fn type_params<'n>(&mut self, names: impl Iterator<Item = &'n String>, module: usize, pos: Pos) {
         for n in names {
             if n == "_" || TYPE_NAMES.contains(&&n[..]) || self.names[module].contains_key(n) || self.mods[module].uses.contains_key(n)
                 || self.given.iter().any(|g| g.0 == *n)
@@ -4529,10 +4748,8 @@ impl<'a> Gen<'a> {
                 self.report(pos, format!("`{}` already means something else, so it cannot name a type parameter", n));
                 continue;
             }
-            self.opaque.insert(self.structs.len());
-            self.given.push((n.clone(), Struct(self.structs.len())));
-            // One field that nothing can name, as an empty struct would be equal to every other.
-            self.structs.push(StructDef { name: n.clone(), label: n.clone(), module, private: vec![], pos, fields: vec![(String::new(), Str)], args: vec![], of: self.structs.len(), generic: true });
+            let t = self.unknown_type(n, module, pos);
+            self.given.push((n.clone(), t));
         }
     }
 
@@ -4540,7 +4757,9 @@ impl<'a> Gen<'a> {
     /// the type, if it takes such a value first.
     fn own_method(&self, t: &Ty, n: &str) -> Option<(usize, usize)> {
         let module = match bare(t) {
-            Struct(i) if !self.opaque.contains(i) => self.structs[*i].module,
+            // Those of its interface belong to no module, so none are private.
+            Struct(i) if self.opaque.contains(i) => return self.limits.get(i).and_then(|l| l.1.get(n)).map(|f| (*f, usize::MAX)),
+            Struct(i) => self.structs[*i].module,
             Enum(i) if *i != self.error_kind => self.enums[*i].module,
             _ => return None,
         };
@@ -4557,6 +4776,16 @@ impl<'a> Gen<'a> {
         }
     }
     fn no_method(&self, t: &Ty, n: &str) -> String {
+        if let Struct(i) = t {
+            if let Some((_, fns)) = self.limits.get(i) {
+                let mut all: Vec<_> = fns.keys().map(|n| &n[..]).collect();
+                all.sort();
+                return format!("; its interface has {}", all.join(", "));
+            }
+            if self.opaque.contains(i) {
+                return format!("; it can be any type, unless it has an interface with `{}`, as in `<{}: Ordered>`", n, self.show(t));
+            }
+        }
         if let Some(Sym::Fn(i)) = self.names[self.module].get(n) {
             if matches!(self.fns[*i].params.first(), Some(p) if self.same_def(&p.2, t)) {
                 return format!("; only functions of the module that defines the type are its methods, so write `{}({}...)`", n, if self.fns[*i].params[0].1 { "mut " } else { "" });
@@ -4576,7 +4805,8 @@ impl<'a> Gen<'a> {
     fn invoke(&mut self, i: usize, first: First, args: &[Arg], mut_ok: bool, pos: Pos) -> R<Op> {
         let d = &self.fns[i];
         let of = d.of;
-        self.calls.insert((self.current, of));
+        // From a version it can be a function that only the real type tells, for one of an interface.
+        self.calls.insert((self.fns[self.current].of, of));
         let (name, params, ret) = (d.name.clone(), d.params.clone(), d.ret.clone());
         if !self.in_test && self.mods[d.module].builtin && matches!(&name[..], "reply" | "sent" | "started") {
             return fail(pos, format!("`{}` only works directly inside a `test`", name));
@@ -4934,12 +5164,19 @@ impl<'a> Gen<'a> {
             return self.invoke(i, First::Value(recv, b), args, mut_ok, pos);
         }
         self.no_names(args)?;
+        // What makes these fit `Ordered`.
+        if n == "before" && matches!(recv.ty, Int | Float | Str) {
+            self.arity(n, args, 1, pos)?;
+            let other = self.expect(&args[0].e, &recv.ty)?;
+            return self.binary("<", recv, other, pos);
+        }
         let r = recv.c.clone();
         let plain = |c: String, ty: Ty| Ok(Op { c, ty, owned: false, stable: true, v: None });
         let strs = Arr(Box::new(Str));
         let list = match &recv.ty {
             Ty::Cap(c) => cap_methods(*c),
-            Str => "len find contains starts_with ends_with split replace trim lower upper pad_left pad_right",
+            Str => "len find contains starts_with ends_with split replace trim lower upper pad_left pad_right before",
+            Int | Float => "before",
             Secret(t) if **t == Str => "len",
             Arr(t) if **t == Str => "len contains push pop insert reverse sort sort_by join",
             Arr(_) => "len contains push pop insert reverse sort sort_by",
@@ -5120,6 +5357,15 @@ impl<'a> Gen<'a> {
                     format!("{}_sort_by({{}}, {}, {})", id, self.frame(&name, pos), before)
                 } else if n == "reverse" {
                     format!("{}_reverse({{}})", id)
+                } else if let Struct(_) | Enum(_) = *t {
+                    if let Err(why) = self.fits_interface(&t, self.ordered) {
+                        return fail(pos, format!("`sort` works on `int`, `float`, `str` and types that fit `Ordered`, not `{}`: {}; or use `sort_by`", self.show(&t), why));
+                    }
+                    let (i, _) = self.own_method(&t, "before").unwrap();
+                    let (types, given) = self.told_by(i, &t).unwrap();
+                    self.calls.insert((self.fns[self.current].of, i));
+                    let i = if types.is_empty() { i } else { self.version_for(i, types, given, pos)? };
+                    format!("{}_sort_by({{}}, {}, f{})", id, self.frame("before", pos), i)
                 } else {
                     format!("qsort({{}}->d, {{}}->len, sizeof {{}}->d[0], {})", self.natural_order(&t, pos)?)
                 };
@@ -5179,7 +5425,7 @@ impl<'a> Gen<'a> {
                 return fail(f.pos, format!("`{}` has a `requires`, which `sort_by` cannot keep", d.name));
             }
             if !self.generics.contains_key(&i) && d.ret == Bool && d.params.len() == 2 && d.params.iter().all(|p| !p.1 && p.2 == *t) {
-                self.calls.insert((self.current, i));
+                self.calls.insert((self.fns[self.current].of, i));
                 return Ok((format!("f{}", i), self.fns[i].name.clone()));
             }
         }

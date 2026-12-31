@@ -85,9 +85,12 @@ test "hash" { assert sha.hash("abc").starts_with("ba7816bf") }
 - Methods are functions: `it.add_tag("hot")` is `add_tag(mut it, "hot")`, without the `mut`, and `shape.area()` is `area(shape)`. It works for a struct or enum and the functions
   of the module that defines it which take one first, so `use "lib/bank.sot" as bank` is enough for `account.deposit(5)`. There is nothing to declare. No classes, no inheritance.
 - Generic functions: `fn index_of<T>(xs: [T], x: T) -> int?`. The arguments tell what `T` is, or else the type wanted from the call; there is no `f<int>(x)`.
-  In the body a `T` can be stored, passed on and compared with `==`, nothing else: no `<`, no `str(x)`. `T` cannot be or hold a secret, a result, a function or a capability.
+  In the body a `T` can be stored, passed on and compared with `==`, nothing else without an interface: no `<`, no `str(x)`. `T` cannot be or hold a secret, a result, a function or a capability.
 - Generic structs: `struct Queue<T> { items: [T] }`, with functions like `fn add<T>(q: mut Queue<T>, x: T)`, called as `q.add(5)`. Write the types in a type, `Queue<int>`, never
   in a call: `Queue(items: [1])`. When the fields do not tell, say it: `var q: Queue<int> = Queue(items: [])`. The same goes for `fn new<T>() -> Queue<T>`. Enums cannot be generic.
+- Interfaces say what a generic function needs of `T`: `interface Priced { fn price(x: Self) -> int }`, then `fn total<T: Priced>(xs: [T]) -> int` can call `x.price()`. A type fits if its
+  own module has such a function; there is nothing to declare. `Ordered` is built in and asks for `fn before(a: Self, b: Self) -> bool`; `int`, `float` and `str` have it. Write
+  `a.before(b)`, as `<` never works on a `T`. An interface is not a type: for different types in one list, use an enum. One interface per `T`, and not on a struct.
 - A function is a value by its name: `keep(orders, is_open)` with `fn keep<T>(xs: [T], wanted: fn(T) -> bool) -> [T]`. There are no lambdas or closures:
   to give it more, add a parameter, like `fn keep_with<T, C>(xs: [T], with: C, wanted: fn(T, C) -> bool)`. An optional one is `(fn(int) -> int)?`.
   Functions that are generic, or have a capability, a `mut` parameter or a `requires`, are only called by name. So a function value cannot do I/O.
@@ -164,7 +167,7 @@ byte(n) -> str abs min max sqrt floor ceil sin cos ln exp pow(a, b) select panic
 | On | Methods |
 |---|---|
 | `str` | `len()`, `find(sub) -> int?`, `contains(sub)`, `starts_with(p)`, `ends_with(p)`, `split(sep) -> [str]`, `replace(a, b)`, `trim()`, `lower()`, `upper()`, `pad_left(n)`, `pad_right(n)`, `s[a..b]`, `+` |
-| `[T]` | `len()`, `contains(v)`, `push(v)`, `pop() -> T?`, `insert(i, v)`, `reverse()` in place, `sort()` in place for `int float str`, `sort_by(before)` with the name of a `fn before(a: T, b: T) -> bool` (keeps the order of equals), `join(sep)` on `[str]`, `xs[a..b]`, `[0; n]` |
+| `[T]` | `len()`, `contains(v)`, `push(v)`, `pop() -> T?`, `insert(i, v)`, `reverse()` in place, `sort()` in place for `int float str` and types with a `before` (see `Ordered`), `sort_by(before)` with the name of a `fn before(a: T, b: T) -> bool` (keeps the order of equals), `join(sep)` on `[str]`, `xs[a..b]`, `[0; n]` |
 | `[K: V]` | `len()`, `has(k)`, `keys() -> [K]`, `remove(k) -> V?`, insertion order; `K` is `int` or `str` |
 | `Console` | `print(s) write(s) error(s) read_line() -> str? read_secret() -> secret str?` |
 | `Files` | `read(p) -> str!`, `read_at(p, from, count) -> str!` for a piece, `read_secret(p) -> secret str!`, `write(p, s)`, `append(p, s)`, `rename(from, to)` replacing `to` at once, `remove(p)`, `make_dir(p)`, `remove_dir(p)` if empty (all `void!`), `exists(p) is_file(p) is_dir(p) is_link(p) -> bool`, `size(p) -> int!`, `modified(p) -> int!` Unix ms, `list(p) -> [str]!`, `only(dir) -> Files!`, `readonly() -> Files` |

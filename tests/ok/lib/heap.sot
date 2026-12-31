@@ -1,0 +1,39 @@
+// The smallest comes out first. Making one asks nothing of `T`; filling it does.
+struct Heap<T> { private items: [T] }
+
+fn new<T>() -> Heap<T> { return Heap(items: []) }
+fn of<T: Ordered>(xs: [T]) -> Heap<T> {
+  var h: Heap<T> = new()
+  for x in xs { h.add(x) }
+  return h
+}
+fn size<T>(h: Heap<T>) -> int { return h.items.len() }
+fn add<T: Ordered>(h: mut Heap<T>, x: T) {
+  h.items.push(x)
+  var i = h.items.len() - 1
+  while i > 0 && h.items[i].before(h.items[(i - 1) / 2]) {
+    let up = h.items[(i - 1) / 2]
+    h.items[(i - 1) / 2] = h.items[i]
+    h.items[i] = up
+    i = (i - 1) / 2
+  }
+}
+fn take<T: Ordered>(h: mut Heap<T>) -> T? {
+  let end = h.items.pop() ?? return none
+  if h.items.len() == 0 { return some(end) }
+  let top = h.items[0]
+  h.items[0] = end
+  var i = 0
+  while true {
+    var least = i
+    for k in 2 * i + 1..2 * i + 3 {
+      if k < h.items.len() && h.items[k].before(h.items[least]) { least = k }
+    }
+    if least == i { break }
+    let down = h.items[i]
+    h.items[i] = h.items[least]
+    h.items[least] = down
+    i = least
+  }
+  return some(top)
+}
