@@ -1,0 +1,66 @@
+// Tests that take values to try.
+use "std/json" as json
+use "std/base64" as base64
+
+struct Nothing { }
+struct Queue<T> { private items: [T] }
+struct Order { id: str, lines: [Line], note: str?, by_day: [int: [str]] }
+struct Line { count: int, price: float, state: State }
+enum State { New, Sent, Failed(str, Order?) }
+enum Color { Red, Green, Blue }
+enum Tree { Node(Tree, Tree), Leaf(int), Wrap(Tree?) }
+
+fn leaves(t: Tree) -> int {
+  match t {
+    Node(a, b) => return leaves(a) + leaves(b)
+    Leaf(_) => return 1
+    Wrap(inside) => {
+      match inside { some(x) => return leaves(x)  none => return 0 }
+    }
+  }
+}
+
+fn middle(a: int, b: int) -> int
+  requires a <= b
+  ensures a <= result && result <= b
+{
+  if a < 0 && b >= 0 { return 0 }
+  return a + (b - a) / 2
+}
+
+test "every kind of value" (a: int, b: float, c: bool, d: str, e: Nothing, f: Queue<Color>, g: Order, h: [[int]?], i: [str: Tree], _: Color) {
+  assert a == a && b == b && c == c && d == d && e == e && f == f && g == g && h == h && i == i
+}
+test "a contract is tried" (a: int, b: int) {
+  if a <= b { let _ = middle(a, b) }
+}
+test "sizes are limited" (t: Tree, all: [[[[[[int]]]]]]) {
+  assert leaves(t) < 1000 && all.len() <= 10
+}
+test "text of a float" (x: float) { assert (parse_float(str(x)) ?? 0.5) == x }
+test "sort keeps the length and the order" (xs: [int]) {
+  var ys = xs
+  ys.sort()
+  assert ys.len() == xs.len()
+  for i in 1..ys.len() { assert ys[i - 1] <= ys[i] }
+}
+test "json" (j: json.Json) { assert (json.parse(j.text()) ?? panic("not JSON")) == j }
+test "base64" (s: str) { assert (base64.decode(base64.encode(s)) ?? panic("not base64")) == s }
+
+test "each case has a world of its own" (n: int, fs: Files, io: Console, env: Env, clock: Clock, net: Net, run: Run) {
+  assert (fs.list(".") ?? ["?"]) == [] && io.printed() == "" && clock.ticks() == 0
+  assert env.args() == [] && env.get("A") == none
+  assert net.sent() == [] && run.started() == []
+  fs.write("a", "{n}") ?? panic("write")
+  io.print("a")
+  clock.sleep(5)
+  env.set("A", "1")
+  env.set_args(["a"])
+  net.reply(ok(Response(status: 200, headers: [:], body: "first")))
+  net.reply(ok(Response(status: 200, headers: [:], body: "never taken")))
+  assert (net.get("https://a.example/") ?? panic("get")).body == "first"
+  run.reply(ok(Exit(status: 0, output: "one", errors: "")))
+  run.reply(ok(Exit(status: 0, output: "never taken", errors: "")))
+  let git = run.only("git") ?? panic("only")
+  assert (git.start([], "") ?? panic("start")).output == "one"
+}

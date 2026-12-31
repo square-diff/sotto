@@ -1,0 +1,4 @@
+// error: no value of `E` ever ends
+enum E { A(P), B(E, int) }
+struct P { e: E }
+test "x" (e: [E]) { assert true }

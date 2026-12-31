@@ -116,6 +116,19 @@ test "retries once, then saves" (net: Net, clock: Clock, fs: Files) {
   `io.printed()` is what was printed so far. `Env` is empty until `env.set("NAME", "value")` and `env.set_args(["a", "b"])`.
 - `reply`, `sent`, `started`, `printed`, `set` and `set_args` work only directly inside a `test`, not in a function it calls.
 
+A test that takes other types runs 1000 times with values made for it, small ones first and then also extreme ones:
+
+```
+test "what is written can be read" (s: str, n: int) {
+  if n < 0 || n > 1000 { return }                              // skip values that do not count
+  assert (parse_line(write_line(s, n)) ?? panic("unreadable")) == Line(name: s, count: n)
+}
+```
+
+- Use it for what must hold for every value: reading back what was written, two ways to get the same result, or just calling a function that has
+  contracts. When it fails it prints the values: `with s = "a,", n = 3 (case 40 of 1000)`. Put them in an ordinary test too.
+- Any type that `==` compares works, structs and enums included, but not a struct with a `private` field of another module. Capabilities can come along, new for each case.
+
 ## Contracts
 
 ```

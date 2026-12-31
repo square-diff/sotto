@@ -27,7 +27,7 @@ open a file or a connection, and neither can any module it imports. You can tell
 - **For several at once.** With [five lines of setup](docs/spec.md#merge), `git merge` combines `.sot` files by definition, so two agents that
   add functions at the same place do not collide, and refuses a result that does not compile or fails its tests.
 - **Reliable.** No null, no exceptions, no ignored errors. Overflow and bad indexes stop the
-  program and say where, with the calls that led there. Code can tell a missing file from a refused one. Tests live next to the code, with files, network and clock of their own.
+  program and say where, with the calls that led there. Code can tell a missing file from a refused one. Tests live next to the code, with files, network and clock of their own, and [can run on 1000 sets of made-up values](docs/spec.md#tests).
 - **Secure.** Memory safe, with no `unsafe` and no calls into C.
 - **Private.** A `secret` value, be it a key or a whole customer record, cannot be printed, branched on or stored in public data. Only code
   that was handed `Declassify` can reveal it. The compiler sends nothing anywhere, and a program

@@ -51,11 +51,17 @@ static void show_path(const Frame *up) {
     else if (i == 10) fprintf(stderr, "  ... %lld more calls\n", (long long)n - 15);
   }
 }
+// The line on the values that a test is trying, if it takes any. Signal handlers print it too.
+static const char *volatile case_line;
+static void show_case(void) {
+  if (case_line && write(2, case_line, strlen(case_line))) {}
+}
 static COLD void trap_at(const Frame *up, const char *at, const char *why) {
   fflush(stdout);
   show_tty();
   fprintf(stderr, "trap: %s: %s\n", at, why);
   show_path(up);
+  show_case();
   _exit(101);
 }
 static COLD void trap(const char *at, const char *why) { trap_at(here, at, why); }
@@ -64,6 +70,7 @@ static void on_overflow(int sig) {
   static const char msg[] = "trap: stack overflow\n";
   show_tty();
   if (write(2, msg, sizeof msg - 1)) {}
+  show_case();
   _exit(101);
 }
 static void on_interrupt(int sig) {
@@ -424,6 +431,7 @@ static COLD void trap_str(const Frame *up, const char *at, Str *why) {
   fprintf(stderr, "trap: %s: ", at);
   io_err(why);
   show_path(up);
+  show_case();
   _exit(101);
 }
 static bool io_line(bool secret, Str **out) {

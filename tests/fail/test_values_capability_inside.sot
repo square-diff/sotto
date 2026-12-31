@@ -1,0 +1,2 @@
+// error: a test cannot try values of `Files?`
+test "x" (fs: Files?) { assert true }
