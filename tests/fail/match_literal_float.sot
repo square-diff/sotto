@@ -1,0 +1,2 @@
+// error: `match` works on enums, optionals, results, `int` and `str`, not `float`
+fn f(x: float) -> int { return match x { 1 => 4  _ => 3 } }

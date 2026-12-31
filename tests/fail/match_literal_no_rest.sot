@@ -1,0 +1,2 @@
+// error: it misses `_`, for every other value
+fn f(n: int) -> int { return match n { 1 => 2 } }

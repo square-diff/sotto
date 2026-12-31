@@ -1,0 +1,2 @@
+// error: a pattern for `str` is a literal
+fn f(n: str) -> int { return match n { some(x) => 2  _ => 4 } }

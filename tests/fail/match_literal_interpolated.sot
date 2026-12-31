@@ -1,0 +1,2 @@
+// error: a pattern can be a whole number or a text
+fn f(n: str, m: str) -> int { return match n { "a{m}" => 2  _ => 4 } }

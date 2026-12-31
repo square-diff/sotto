@@ -99,19 +99,12 @@ fn eval(e: Expr) -> int! {
     Bin(op, a, b) => {
       let x = eval(a)?
       let y = eval(b)?
-      if op == "+" {
-        return ok(x + y)
+      match op {
+        "+" => return ok(x + y)
+        "-" => return ok(x - y)
+        "*" => return ok(x * y)
+        _ => return if y == 0 { err("division by zero") } else { ok(x / y) }
       }
-      if op == "-" {
-        return ok(x - y)
-      }
-      if op == "*" {
-        return ok(x * y)
-      }
-      if y == 0 {
-        return err("division by zero")
-      }
-      return ok(x / y)
     }
   }
 }

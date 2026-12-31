@@ -246,7 +246,23 @@ match opt { some(x) => { } none => { } }
 match res { ok(x) => { } err(msg) => { } }          // or err(msg, kind)
 ```
 
-Works on enums, optionals and results. Each arm is a block or one statement. Arms are separated by newlines, and must cover every case or end with `_`. A payload variant must bind every field, except that `err` may leave out the kind. For `void!`, write `ok => ...`.
+Works on enums, optionals, results, `int` and `str`. Each arm is a block or one statement. Arms are separated by newlines, and must cover every case or end with `_`. A payload variant must bind every field, except that `err` may leave out the kind. For `void!`, write `ok => ...`.
+
+For an `int` or a `str` the patterns are literals:
+
+```
+match args[0] {
+  "add" | "new" => add(args)
+  HELP | "-h" => help()                     // const HELP = "help"
+  _ => return err("unknown command")
+}
+let days = match month { 2 => 28  4 | 6 | 9 | 11 => 30  _ => 31 }
+```
+
+- A pattern is a whole number, `'a'`, a string without `{...}` in it, or a `const` of the same module. A variable, a range or a float is an error: use `if`. So is a value that an arm above already has.
+- The last arm must be `_`, as the others can never cover every value.
+- `|` between patterns gives them one arm, for enums too: `Red | Green => ...`. Such an arm cannot name what is in a case: write `Circle(_) | Rect(_, _) => ...`.
+- The prover knows in each arm which number it is, and in `_` which it is not: after `0 => ...`, dividing by it in `_` needs no check.
 
 Where an expression is expected, `match` gives a value:
 
