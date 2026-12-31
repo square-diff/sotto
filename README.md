@@ -158,7 +158,7 @@ Most of the rest were in helper functions that the contracts themselves rely on.
 
 ## Limits
 
-Version 0.8 is new and has had no outside security review. Do not rely on it alone to contain
+Version 0.9 is new and has had no outside security review. Do not rely on it alone to contain
 hostile code or to protect real keys.
 
 - No generic enums, closures, threads, HTTP server or package manager yet.

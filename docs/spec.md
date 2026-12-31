@@ -1,4 +1,4 @@
-# Sotto language reference, version 0.8
+# Sotto language reference, version 0.9
 
 Sotto is a small, statically typed language that compiles to native code. It is meant for code
 that agents write and experienced developers review: the syntax is familiar, there is one way to
@@ -557,6 +557,6 @@ chmod +x .git/hooks/pre-merge-commit
 - `sotto merge` sees one file at a time, so it cannot tell whether the program still compiles. The hook does. When it refuses, the merge is left open: fix the program and commit, or run `git merge --abort`. Git runs that hook only for a merge without conflicts. After solving conflicts, and after a rebase, run the two commands yourself.
 - `.gitattributes` is shared with the repository; the other settings are not, so each copy needs them. A merge made on a server such as GitHub uses neither.
 
-## 12. Not in 0.8
+## 12. Not in 0.9
 
 Generic enums, values of an interface type, closures, threads, HTTP servers and other network protocols, a package manager.

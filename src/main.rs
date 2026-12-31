@@ -40,7 +40,7 @@ extern "C" fn stop(sig: i32) {
 }
 
 const USAGE: &str = "\
-Sotto 0.8.0
+Sotto 0.9.0
 
   sotto run file.sot [args]       compile and run
   sotto build file.sot [-o out]   compile to a program

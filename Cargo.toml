@@ -1,6 +1,6 @@
 [package]
 name = "sotto"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
 license = "MIT"
 description = "Compiler for Sotto, a small language with capability security and secret types"
