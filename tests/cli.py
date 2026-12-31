@@ -791,6 +791,23 @@ write("endless.sot", 'test "loop" { while true { } }\ntest "after" { assert true
 os.mkdir("own")
 endless = subprocess.Popen([sotto, "test", "endless.sot"], stdout=subprocess.PIPE, text=True, env=dict(os.environ, TMPDIR=os.path.abspath("own")))
 
+# A test that takes values says which ones failed, the same in every run, small ones before extreme ones.
+write("values.sot", """fn middle(a: int, b: int) -> int { return (a + b) / 2 }
+fn deep(n: int) -> int { return if n == 0 { 0 } else { deep(n - 1) + 1 } }
+test "middle" (a: int, b: int) { assert middle(a, b) <= max(a, b) }
+test "small" (s: str, xs: [int]) { assert s.len() < 3 || xs.len() < 2 }
+test "stack" (n: int) { if n == 7 { assert deep(1000000000) == 0 } }
+test "fine" (n: int) { assert n == n }
+""")
+code, out, _ = run("test", "values.sot")
+cases = [int(n) for n in re.findall(r"\(case (\d+) of 1000\)", out)]
+assert code == 1 and out.endswith("ok   fine\n1 passed, 3 failed\n") and len(cases) == 3 and cases[0] > 500 > cases[1], out
+assert re.search(r"integer overflow\n       in `middle`, called from values.sot:3:\d+\n       with a = -?\d+, b = -?\d+ \(case", out), out
+assert re.search(r'with s = ".{3,}", xs = \[-?\d+, -?\d+.*\] \(case', out) and "stack overflow\n       with n = 7 (case" in out, out
+assert run("test", "values.sot")[1] == out
+write("endless_values.sot", 'test "loop" (n: int) { while n > 3 { } }\n')
+endless_values = subprocess.Popen([sotto, "test", "endless_values.sot"], stdout=subprocess.PIPE, text=True, env=dict(os.environ, TMPDIR=os.path.abspath("own")))
+
 # It goes away even when it is deeper than the limit on open files, and when something stops the run.
 write("deep.sot", '''test "deep" (fs: Files) {
   var at = fs
@@ -1061,6 +1078,8 @@ for caps in ["io: Console", "io: Console, fs: Files"]:
     except OSError: pass
     assert b"got 7" in seen and b"hunter2" not in seen, seen
     assert os.waitpid(pid, 0)[1] == 0
+out = endless_values.communicate(timeout=60)[0]
+assert endless_values.returncode == 1 and "with n = 4 (case " in out and "stopped: it ran for over 10 seconds" in out, out
 out = endless.communicate(timeout=60)[0]
 assert "stopped: it ran for over 10 seconds" in out and "ok   after" in out and os.listdir("own") == [], out
 print("command line ok")

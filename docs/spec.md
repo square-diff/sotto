@@ -89,6 +89,14 @@ Module files must live in or below the directory of the file being compiled.
 | `Env` | has no variables and no arguments but those from `env.set(name, value)` and `env.set_args([str])` |
 | `Random`, `Declassify` | as in a program |
 
+A test can also take values: `test "sum" (a: int, b: int) { ... }`. It then runs for 1000 cases, each with other values, and stops at the first that fails. That one is printed after the error, like `with a = 12, b = -3 (case 40 of 1000)`.
+
+- The type can be any that `==` compares, so nothing with a secret, a result, a function or a capability inside. A struct with a `private` field can only be made by tests of its own module, and an enum must have a value that ends. No parameter of a test can be `mut`.
+- The values are the same in every run. In the first 500 cases they grow from `0`, `""` and `[]` to numbers up to 20 and texts of up to 20 characters; arrays and maps have at most 10 entries, and fewer inside others. In the other 500 about one number in four can be of any size, the smallest and largest `int` included, and texts can have characters outside ASCII. A text is always valid UTF-8, and a float never infinite or NaN.
+- To skip values, `return`. Nothing tells how many cases were skipped, so a condition that is rarely true, such as `a == b * 1000`, tests little. Make such values from others instead.
+- Capabilities can be taken too, and are new in each case: an empty directory, no replies, a clock at its start. `Random` gives other numbers in every run, so a failure that depends on it may not come back.
+- The 10 seconds are for all cases together.
+
 `reply`, `sent`, `started`, `printed`, `set` and `set_args` are errors anywhere but directly in the body of a `test`. On macOS the kernel also keeps a test from the network and from files outside its directory.
 
 Declarations may appear in any order. Fields and variants are separated by commas or newlines. Every top-level name in a module must be unique, and may not reuse a built-in type or function name. A struct may not exceed 64 KB, not counting what its strings, arrays, maps and enums point to. It may not contain itself directly or through `?`, `!` or another struct; go through an array, a map or an enum. Everything in a module can be used by its importers, except what is `private`:

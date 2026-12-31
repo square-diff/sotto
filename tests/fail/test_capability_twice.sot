@@ -1,2 +1,2 @@
-// error: must be a different capability
+// error: a test can take each capability once
 test "x" (a: Files, b: Files) { assert a.exists("x") == b.exists("x") }

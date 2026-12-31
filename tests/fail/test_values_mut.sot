@@ -1,0 +1,2 @@
+// error: none can be `mut`
+test "x" (n: mut int) { n += 1 }

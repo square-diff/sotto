@@ -319,6 +319,8 @@ pub struct Gen<'a> {
     equal: Vec<Ty>,
     /// Types that need a text form, for a failed `assert`.
     shows: Vec<Ty>,
+    /// Types that a test tries values of.
+    makes: Vec<Ty>,
     strings: HashMap<Vec<u8>, usize>,
     string_defs: String,
     errors: Vec<Error>,
@@ -557,6 +559,7 @@ pub fn generate(mods: &[Module], testing: bool, doubt: bool, quick: bool, limits
         seen: HashSet::new(),
         equal: vec![],
         shows: vec![],
+        makes: vec![],
         strings: HashMap::new(),
         string_defs: String::new(),
         errors: vec![],
@@ -770,8 +773,8 @@ impl<'a> Gen<'a> {
                             }
                             self.check_local_name(&p.name, p.pos);
                             let t = self.ty_or_bad(&p.ty);
-                            if *is_test && t != Bad && (!matches!(t, Ty::Cap(_)) || p.is_mut || out.iter().any(|q| q.2 == t)) {
-                                self.report(p.pos, "each parameter of a test must be a different capability, such as `fs: Files`");
+                            if *is_test && (p.is_mut || matches!(t, Ty::Cap(_)) && out.iter().any(|q| q.2 == t)) {
+                                self.report(p.pos, "a test can take each capability once, such as `fs: Files`, and values to try, such as `n: int`; none can be `mut`");
                             }
                             out.push((p.name.clone(), p.is_mut, t));
                         }
@@ -837,6 +840,19 @@ impl<'a> Gen<'a> {
         }
         self.settle();
         self.report_late();
+        let mut fi = 0;
+        for (mi, m) in mods.iter().enumerate() {
+            for (_, item) in &m.items {
+                if let Item::Fn { is_test, params, .. } = item {
+                    for (p, (_, _, t)) in params.iter().zip(self.fns[fi].params.clone()).filter(|p| *is_test && !matches!(p.1 .2, Ty::Cap(_))) {
+                        if let Err(why) = self.can_make(&t, mi) {
+                            self.report(p.pos, why);
+                        }
+                    }
+                    fi += 1;
+                }
+            }
+        }
         if !self.errors.is_empty() {
             return Err(None);
         }
@@ -910,28 +926,44 @@ impl<'a> Gen<'a> {
         let programs: String = limits.programs.iter().map(|p| c_string(p.as_bytes()) + ", ").collect();
         let programs = if programs.is_empty() { "0, 0".into() } else { format!("{}, (const char *[]){{ {} }}", limits.programs.len(), programs) };
         let mut start = String::new();
+        let mut has_cases = false;
         if testing {
             for (i, (_, _, f)) in tests.iter().enumerate() {
-                let (mut args, mut made, mut done) = (vec!["0"], String::new(), String::new());
-                for (_, _, t) in &self.fns[*f].params {
-                    let c = if let Ty::Cap(c) = t { *c } else { unreachable!("checked above") };
+                let params = self.fns[*f].params.clone();
+                let tries = params.iter().any(|p| !matches!(p.2, Ty::Cap(_)));
+                has_cases |= tries;
+                let (mut args, mut made, mut done) = (vec!["0".to_string()], String::new(), String::new());
+                // The text of the values, for when the test fails.
+                let mut text = String::new();
+                for (n, (name, _, t)) in params.iter().enumerate() {
+                    let c = if let Ty::Cap(c) = t {
+                        *c
+                    } else {
+                        let (c, x) = (self.ctype(t), format!("v{}", n));
+                        write!(made, "{} {} = {}; ", c, x, self.making(t, "0")).unwrap();
+                        let label = format!("{}{} = ", if text.is_empty() { "" } else { ", " }, name);
+                        write!(text, "out = say(out, str_new({}, {})); {} ", c_string(label.as_bytes()), label.len(), self.shown(t, &x)).unwrap();
+                        write!(done, " {}", self.release(t, &x)).unwrap();
+                        args.push(x);
+                        continue;
+                    };
                     if !caps.contains(&c) {
                         caps.push(c);
                     }
-                    args.push(match c {
+                    let arg = match c {
                         Cap::Files => {
-                            let dir = format!("{}/{}", limits.files.as_deref().unwrap_or(""), i);
-                            write!(made, "Files *files = files_in({}); ", c_string(dir.as_bytes())).unwrap();
+                            let dir = c_string(format!("{}/{}", limits.files.as_deref().unwrap_or(""), i).as_bytes());
+                            write!(made, "Files *files = files_in({}); ", if tries { format!("case_dir({})", dir) } else { dir }).unwrap();
                             done += " rel_F(files);";
                             "files"
                         }
                         Cap::Net => {
-                            made += "Net *net = net_any(); ";
+                            made += if tries { "net_forget(); Net *net = net_any(); " } else { "Net *net = net_any(); " };
                             done += " rel_N(net);";
                             "net"
                         }
                         Cap::Run => {
-                            made += "Run *run = run_in(0, 0, 0); ";
+                            made += if tries { "run_forget(); Run *run = run_in(0, 0, 0); " } else { "Run *run = run_in(0, 0, 0); " };
                             done += " rel_P(run);";
                             "run"
                         }
@@ -941,7 +973,12 @@ impl<'a> Gen<'a> {
                             "env"
                         }
                         _ => "0",
-                    });
+                    };
+                    args.push(arg.to_string());
+                }
+                if tries {
+                    made = format!("for (i64 n = 0; n < CASES; n++) {{ case_start(n); {}Str *out = str_alloc(0); {}case_ready(out); ", made, text);
+                    done += " }";
                 }
                 writeln!(start, "  if (which == {}) {{ {}f{}({});{} }}", i, made, f, args.join(", "), done).unwrap();
             }
@@ -1043,6 +1080,9 @@ impl<'a> Gen<'a> {
         }
         if self.seen.contains(&Ty::Cap(Cap::Run)) {
             c += include_str!("run.c");
+        }
+        if has_cases {
+            c += include_str!("cases.c");
         }
         c += &self.string_defs;
         c += &self.type_defs();
@@ -1788,7 +1828,128 @@ impl<'a> Gen<'a> {
             }
         }
         // Array, map and enum bodies are complete here, which the release functions need.
-        out + &fns + &self.equal_defs() + &self.show_defs()
+        out + &fns + &self.equal_defs() + &self.show_defs() + &self.make_defs()
+    }
+
+    /// Every type in a value of type `t`, itself included.
+    fn parts(&self, t: &Ty) -> Vec<Ty> {
+        let (mut left, mut seen, mut out) = (vec![t.clone()], HashSet::new(), vec![]);
+        while let Some(t) = left.pop() {
+            if seen.insert(t.clone()) {
+                match &t {
+                    Arr(t) | Opt(t) | Res(t) | Secret(t) => left.push((**t).clone()),
+                    Map(k, v) => left.extend([(**k).clone(), (**v).clone()]),
+                    Struct(i) => left.extend(self.structs[*i].fields.iter().map(|f| f.1.clone())),
+                    Enum(i) => left.extend(self.enums[*i].variants.iter().flat_map(|v| v.1.iter().cloned())),
+                    _ => {}
+                }
+                out.push(t);
+            }
+        }
+        out
+    }
+    /// How deep the smallest value of each enum and struct in `t` is. One without an entry has no value that ends.
+    fn depths(&self, t: &Ty) -> HashMap<Ty, usize> {
+        let (parts, mut out) = (self.parts(t), HashMap::new());
+        loop {
+            let before = out.len();
+            for t in &parts {
+                let deepest = |ts: &mut dyn Iterator<Item = &Ty>| ts.map(|t| if let Struct(_) | Enum(_) = t { out.get(t).copied() } else { Some(0) }).try_fold(0, |a, d| Some(d?.max(a)));
+                let found = match t {
+                    _ if out.contains_key(t) => None,
+                    Struct(i) => deepest(&mut self.structs[*i].fields.iter().map(|f| &f.1)),
+                    Enum(i) => self.enums[*i].variants.iter().filter_map(|v| deepest(&mut v.1.iter())).min(),
+                    _ => None,
+                };
+                if let Some(d) = found {
+                    out.insert(t.clone(), d + 1);
+                }
+            }
+            if out.len() == before {
+                return out;
+            }
+        }
+    }
+    /// Why a test in `module` cannot be given values of type `t`.
+    fn can_make(&self, t: &Ty, module: usize) -> Result<(), String> {
+        if !self.comparable(t, &mut vec![]) {
+            return Err(format!("a test cannot try values of `{}`; it can be any type that `==` compares, so nothing with a secret, a result, a function or a capability inside", self.show(t)));
+        }
+        let depths = self.depths(t);
+        for p in self.parts(t) {
+            if let Struct(i) = p {
+                if self.structs[i].module != module && !self.structs[i].private.is_empty() {
+                    return Err(format!("`{}` has a private field, so only a test in its own module can try values of it; take what its functions need, and make one with them", self.show(&p)));
+                }
+            }
+            if matches!(p, Struct(_) | Enum(_)) && !depths.contains_key(&p) {
+                return Err(format!("no value of `{}` ever ends: each one holds another", self.show(&p)));
+            }
+        }
+        Ok(())
+    }
+    /// C text that makes a value for a test. `depth` counts what it is inside of.
+    fn making(&mut self, t: &Ty, depth: &str) -> String {
+        match t {
+            Int => "make_int()".into(),
+            Float => "make_float()".into(),
+            Bool => "make_below(2)".into(),
+            Str => "make_str()".into(),
+            Enum(i) if self.simple_enum(*i) => format!("make_below({})", self.enums[*i].variants.len()),
+            _ => {
+                if !self.makes.contains(t) {
+                    self.makes.push(t.clone());
+                }
+                format!("make_{}({})", self.id(t), depth)
+            }
+        }
+    }
+    fn make_defs(&mut self) -> String {
+        let (mut protos, mut out) = (String::new(), String::new());
+        let mut n = 0;
+        while let Some(t) = self.makes.get(n).cloned() {
+            n += 1;
+            let (id, c) = (self.id(&t), self.ctype(&t));
+            // One statement for each part, as C does not say which argument or field it works out first.
+            let body = match &t {
+                Arr(x) => format!("{} x = {}_new(0); for (i64 n = make_len(depth); n > 0; n--) x = {1}_push(x, {});", c, id, self.making(x, "depth + 1")),
+                Map(k, v) => format!(
+                    "{} x = {}_new(); for (i64 n = make_len(depth); n > 0; n--) {{ {} k = {}; {} v = {}; x = {1}_set(x, k, v); }}",
+                    c, id, self.ctype(k), self.making(k, "depth + 1"), self.ctype(v), self.making(v, "depth + 1")
+                ),
+                Opt(v) => format!("{} x = {{ 0 }}; if (!make_ends(depth) && make_below(4)) {{ x.has = 1; x.v = {}; }}", c, self.making(v, "depth + 1")),
+                Struct(i) => {
+                    let mut s = format!("{} x = {{ 0 }};", c);
+                    for (j, f) in self.structs[*i].fields.clone().iter().enumerate() {
+                        write!(s, " x.f{} = {};", j, self.making(&f.1, "depth")).unwrap();
+                    }
+                    s
+                }
+                Enum(i) => {
+                    let (depths, variants) = (self.depths(&t), self.enums[*i].variants.clone());
+                    let depth = |v: &(String, Vec<Ty>)| v.1.iter().map(|t| if let Struct(_) | Enum(_) = t { depths.get(t).copied().unwrap_or(usize::MAX) } else { 0 }).max();
+                    let least = (0..variants.len()).min_by_key(|n| depth(&variants[*n])).unwrap_or(0);
+                    let mut s = format!("{} x = 0; i64 tag = make_ends(depth) ? {} : make_below({});", c, least, variants.len());
+                    for (j, (_, ts)) in variants.iter().enumerate() {
+                        if ts.is_empty() {
+                            write!(s, "\n  if (tag == {}) x = &{}_unit[{0}];", j, id).unwrap();
+                            continue;
+                        }
+                        write!(s, "\n  if (tag == {}) {{ x = {}_new({0});", j, id).unwrap();
+                        for (k, t) in ts.iter().enumerate() {
+                            write!(s, " x->v{}.a{} = {};", j, k, self.making(t, "depth + 1")).unwrap();
+                        }
+                        s += " }";
+                    }
+                    s
+                }
+                _ => unreachable!("checked by `can_make`"),
+            };
+            let head = format!("static {} make_{}(i64 depth)", c, id);
+            writeln!(protos, "{};", head).unwrap();
+            writeln!(out, "{} {{\n  {}\n  return x;\n}}", head, body).unwrap();
+        }
+        protos + &out
     }
 
     /// C text that adds the text form of a value to the string `out`.

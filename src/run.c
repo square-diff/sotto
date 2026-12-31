@@ -170,6 +170,13 @@ static void run_reply(Run *r, struct As *reply) {
   run_replies = obj_grow(run_replies, size_of(0, run_given + 1, sizeof *run_replies));
   run_replies[run_given++] = ret_As(reply);
 }
+/// Before a test tries its next values.
+static void run_forget(void) {
+  while (run_given) rel_As(run_replies[--run_given]);
+  run_taken = 0;
+  if (run_seen) rel_As(run_seen);
+  run_seen = 0;
+}
 static struct As *run_started(Run *r) { return run_seen ? ret_As(run_seen) : As_new(0); }
 static const char *run_pretend(Run *r, Str *program, struct As *args, Str *input, struct As **out) {
   if (run_taken == run_given) trap_str(here, "Run", fs_error("start", program, "this test has no reply left for this; give one first with `run.reply(...)`"));

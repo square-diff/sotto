@@ -228,6 +228,13 @@ static void net_reply(Net *n, struct As *reply) {
   net_replies = obj_grow(net_replies, size_of(0, net_given + 1, sizeof *net_replies));
   net_replies[net_given++] = ret_As(reply);
 }
+/// Before a test tries its next values.
+static void net_forget(void) {
+  while (net_given) rel_As(net_replies[--net_given]);
+  net_taken = 0;
+  if (net_seen) rel_As(net_seen);
+  net_seen = 0;
+}
 static struct As *net_sent(Net *n) { return net_seen ? ret_As(net_seen) : As_new(0); }
 
 typedef struct Reply { Str *body; struct As *headers; i64 header_bytes; bool too_large; } Reply;
