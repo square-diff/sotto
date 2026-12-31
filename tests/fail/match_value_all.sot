@@ -1,0 +1,4 @@
+// error: `all` cannot be left early
+fn f(a: [int?]) -> bool {
+  return all i in 0..a.len(): match a[i] { some(n) => n > 0  none => return false }
+}

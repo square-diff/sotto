@@ -1,0 +1,110 @@
+// `match` as a value.
+enum Shape { Circle(int), Rect(int, int), Named(str, [int]), Empty }
+enum Color { Red, Green, Blue }
+struct P { name: str, shape: Shape }
+
+fn area(s: Shape) -> int {
+  return match s {
+    Circle(r) => 3 * r * r
+    Rect(w, h) => w * h
+    Named(_, xs) => { xs.len() }
+    Empty => 0
+  }
+}
+fn label(c: Color) -> str { return match c { Red => "red", Green => "green", _ => "other" } }
+fn name(s: Shape) -> str { return match s { Named(n, _) => n  Circle(r) => "circle {r}"  _ => "none" } }
+// An arm can leave instead.
+fn number(s: str) -> int! {
+  let n = match parse_int(s) {
+    some(n) => n
+    none => return err("no number: {s}")
+  }
+  return ok(n + 1)
+}
+fn context(s: str) -> int! {
+  let n = match number(s) { ok(n) => n  err(why, kind) => { return err("context: {why}", kind) } }
+  return ok(n * 2)
+}
+fn sum(words: [str]) -> int {
+  var total = 0
+  for w in words {
+    if w == "" { continue }
+    total += match parse_int(w) { some(n) => n  none => 0 }
+  }
+  return total
+}
+fn until(words: [str]) -> str {
+  var out = ""
+  for w in words {
+    out += match parse_int(w) {
+      some(n) => if n == 0 { "zero " } else { w + " " }
+      none => {
+        break
+      }
+    }
+  }
+  return out
+}
+fn skip(words: [str]) -> int {
+  var total = 0
+  for w in words {
+    let n = match parse_int(w) { some(n) => n  none => continue }
+    total += n
+  }
+  return total
+}
+fn must(o: int?) -> int { return match o { some(n) => n  none => panic("nothing") } }
+fn try_inside(o: str?) -> int? { return some(match o { some(s) => parse_int(s)?  none => -1 }) }
+fn pops(start: [int]) -> int {
+  var xs = start
+  var n = match xs.pop() { some(x) => x  none => return -1 }
+  n = match xs.pop() { some(x) => x * 10 + n  none => n }
+  return n * 100 + xs.len()
+}
+// What the prover knows of it.
+fn clamp(o: int?) -> int
+  ensures 0 <= result && result <= 9
+{
+  let n = match o { some(n) => n  none => 5 }
+  prove n == (o ?? 5)
+  return max(0, min(n, 9))
+}
+fn index(xs: [int], o: int?) -> int
+  requires match o { some(i) => 0 <= i && i < xs.len()  none => true }
+{
+  let i = match o { some(i) => i  none => return 0 }
+  return xs[i]
+}
+fn build(xs: [Shape]) -> [str] {
+  var out: [str] = []
+  for s in xs { out.push(match s { Named(n, _) => n + "!"  _ => name(s) }) }
+  return out
+}
+fn first<T>(xs: [T], other: T) -> T { return match some(xs.len() > 0) { some(b) => if b { xs[0] } else { other }  none => other } }
+
+fn main(io: Console, d: Declassify) {
+  let shapes = [Shape.Circle(2), Shape.Rect(3, 4), Shape.Named("n", [1, 2, 3]), Shape.Empty]
+  for s in shapes { io.print("{area(s)} {name(s)}") }
+  io.print("{label(Color.Red)} {label(Color.Green)} {label(Color.Blue)}")
+  for s in ["4", "x"] {
+    io.print(match context(s) { ok(n) => str(n), err(why) => why })
+  }
+  let words = ["1", "0", "5", "x", "7", ""]
+  io.print("{sum(words)} {until(words)}{skip(words)} {must(some(3))} {try_inside(some("8")) ?? 0} {try_inside(some("y")) ?? 0} {try_inside(none) ?? 0}")
+  io.print("{pops([])} {pops([1])} {pops([1, 2, 3])}")
+  io.print("{clamp(some(-4))} {clamp(some(40))} {clamp(some(7))} {clamp(none)} {index([5, 6], some(1))} {index([], none)}")
+  io.print(build(shapes).join(","))
+  io.print(first(["a"], "b") + first([], "b"))
+  // In a string, an argument, a field, an operator and a condition; types that need the wanted one.
+  let o: int? = some(3)
+  let empty: [int] = match o { some(_) => []  none => [1] }
+  let twice: int? = match o { some(n) => some(n * 2), none => none }
+  var p = P(name: match o { some(n) => "p{n}"  none => "p" }, shape: Shape.Empty)
+  p.shape = match p.shape { Empty => Shape.Named(p.name, [1])  _ => p.shape }
+  io.print("{match o { some(n) => "<{n}>"  none => "-" }} {empty.len()} {twice ?? 0} {name(p.shape)} {1 + match o { some(n) => n  none => 0 } * 2}")
+  if match twice { some(n) => n > 5  none => false } { io.print("yes") }
+  let k: secret str = match o { some(_) => "public"  none => "" }
+  io.print(d.reveal(k))
+  // At the start of a line it is a statement, as before.
+  match o { some(n) => io.print("{n}")  none => { } }
+}

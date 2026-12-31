@@ -133,6 +133,15 @@ struct Generic<'a> {
     body: &'a Block,
 }
 
+/// What the arms of a `match` that gives a value have in common.
+struct ArmValue {
+    /// The C variable that each sets.
+    out: String,
+    ty: Option<Ty>,
+    /// For the prover: the value of each arm, and what holds when that is taken.
+    ways: Vec<(Cond, Lin)>,
+}
+
 /// What a function gets before the arguments in the parentheses.
 enum First<'e> {
     None,
@@ -2627,6 +2636,9 @@ impl<'a> Gen<'a> {
                     },
                     Node::S(s) => hidden |= declares(s, name),
                 });
+                walk(x, &mut |x| if let Node::E(E { k: Ex::Match(_, arms), .. }) = x {
+                    hidden |= binds(arms, name);
+                });
             }
             if uses == indexed && !hidden {
                 self.put(format!("{0} = {1}_unique({0});", c, self.id(&ty)));
@@ -3155,7 +3167,10 @@ impl<'a> Gen<'a> {
                     (t, _) => return fail(e.pos, format!("cannot loop over `{}`", self.show(&t))),
                 }
             }
-            Sk::Match(e, arms) => return self.match_statement(e, arms, s.pos),
+            Sk::Match(e, arms) => {
+                let op = self.mutating(e, None)?;
+                return self.match_arms(op, e.pos, arms, None, s.pos);
+            }
             Sk::Return(None) => {
                 if self.ret != Void {
                     return fail(s.pos, format!("expected a `{}` to return", self.show(&self.ret)));
@@ -3304,8 +3319,8 @@ impl<'a> Gen<'a> {
         self.p.assume(more);
     }
 
-    fn match_statement(&mut self, e: &E, arms: &[Arm], pos: Pos) -> R<bool> {
-        let op = self.mutating(e, None)?;
+    /// Tells whether every arm leaves. With `value`, each that does not gives one.
+    fn match_arms(&mut self, op: Op, at: Pos, arms: &[Arm], mut value: Option<&mut ArmValue>, pos: Pos) -> R<bool> {
         let op = if op.stable { op } else { self.own(op) };
         let v = self.val(&op);
         let full = self.p.has(&v);
@@ -3334,9 +3349,9 @@ impl<'a> Gen<'a> {
                 })
                 .collect()
             }
-            Secret(_) => return fail(e.pos, "a secret cannot decide `match`; use `select`, or reveal it with `Declassify`"),
+            Secret(_) => return fail(at, "a secret cannot decide `match`; use `select`, or reveal it with `Declassify`"),
             t => {
-                return fail(e.pos, format!("`match` works on enums, optionals and results, not `{}`; use `if`", self.show(t)))
+                return fail(at, format!("`match` works on enums, optionals and results, not `{}`; use `if`", self.show(t)))
             }
         };
         let mut left: Vec<&str> = cases.iter().map(|c| &c.0[..]).collect();
@@ -3346,11 +3361,12 @@ impl<'a> Gen<'a> {
         for (n, arm) in arms.iter().enumerate() {
             self.p.facts.truncate(mark);
             self.set_values(depth, &before);
-            match &arm.name[..] {
-                "some" | "ok" if matches!(op.ty, Opt(_) | Res(_)) => self.p.assume(full.clone()),
-                "none" | "err" if matches!(op.ty, Opt(_) | Res(_)) => self.p.assume(full.not()),
-                _ => {}
-            }
+            let way = match &arm.name[..] {
+                "some" | "ok" if matches!(op.ty, Opt(_) | Res(_)) => full.clone(),
+                "none" | "err" if matches!(op.ty, Opt(_) | Res(_)) => full.not(),
+                _ => Cond::And(vec![]),
+            };
+            self.p.assume(way.clone());
             let last = n + 1 == arms.len();
             let mut vars = vec![];
             let mut test = "1";
@@ -3391,7 +3407,10 @@ impl<'a> Gen<'a> {
             self.put(format!("{}if ({})", if n > 0 { "else " } else { "" }, test));
             self.open();
             self.bind(&vars, arm.pos);
-            let ended = self.statements(&arm.body);
+            let ended = match &mut value {
+                Some(value) => self.arm_value(&arm.body, value, way)?,
+                None => self.statements(&arm.body),
+            };
             self.close(ended);
             all_end &= ended;
             if !ended {
@@ -3404,6 +3423,30 @@ impl<'a> Gen<'a> {
             return fail(pos, format!("this `match` is not exhaustive; it misses {}", left.join(", ")));
         }
         Ok(all_end)
+    }
+
+    /// Compiles an arm of a `match` that gives a value, and tells whether it leaves instead.
+    fn arm_value(&mut self, body: &Block, value: &mut ArmValue, way: Cond) -> R<bool> {
+        let e = if let [St { k: Sk::Expr(e), .. }] = &body[..] { e } else { unreachable!("the parser makes one expression") };
+        match &e.k {
+            Ex::Diverge(_) if self.contract > 0 => return fail(e.pos, "a contract cannot leave the function"),
+            Ex::Diverge(s) => return self.statement_inner(s),
+            Ex::Call(f, _) if matches!(&f.k, Ex::Var(n) if n == "panic") => {
+                self.expr(e, None)?;
+                return Ok(true);
+            }
+            _ => {}
+        }
+        let mut op = self.expr(e, value.ty.as_ref())?;
+        if let Some(t) = &value.ty {
+            op = self.coerce(op, t, e.pos)?;
+        }
+        self.not_void(&op, e.pos)?;
+        value.ty = Some(op.ty.clone());
+        value.ways.push((way, self.val(&op)));
+        let v = self.give(op);
+        self.put(format!("{} = {};", value.out, v));
+        Ok(false)
     }
 
     // ------------------------------------------------------------ places
@@ -4165,16 +4208,17 @@ impl<'a> Gen<'a> {
                     self.set_values(depth, &before);
                     self.close(false);
                 }
-                let t = t.unwrap();
-                // Only now is the type known.
-                let declare = format!("{} {};\n", self.ctype(&t), out);
-                self.body.insert_str(start, &declare);
-                let v = self.p.fresh(Self::range(&t));
-                if t == Int {
-                    let ways = ways.into_iter().map(|(way, x)| Cond::And(vec![way, self.p.eq(&v, &x)])).collect();
-                    self.p.assume(Cond::Or(ways));
+                Ok(self.one_of(out, t.unwrap(), ways, start))
+            }
+            Ex::Match(e, arms) => {
+                self.mut_ok = mut_ok;
+                let op = self.expr(e, None)?;
+                let start = self.body.len();
+                let mut value = ArmValue { out: self.fresh(), ty: want.cloned(), ways: vec![] };
+                if self.match_arms(op, e.pos, arms, Some(&mut value), pos)? {
+                    return fail(pos, "no arm of this `match` gives a value; write it as a statement of its own");
                 }
-                Ok(Op { v: Some(v), ..self.held(t, out) })
+                Ok(self.one_of(value.out, value.ty.unwrap(), value.ways, start))
             }
             Ex::All(name, a, b, body) => {
                 let mut leaves = None;
@@ -4208,6 +4252,18 @@ impl<'a> Gen<'a> {
                 r
             }
         }
+    }
+
+    /// The value of an `if` or `match`: `out`, which each branch has set. `start` is where to declare it, as only now its type is known.
+    fn one_of(&mut self, out: String, t: Ty, ways: Vec<(Cond, Lin)>, start: usize) -> Op {
+        let declare = format!("{} {};\n", self.ctype(&t), out);
+        self.body.insert_str(start, &declare);
+        let v = self.p.fresh(Self::range(&t));
+        if t == Int {
+            let ways = ways.into_iter().map(|(way, x)| Cond::And(vec![way, self.p.eq(&v, &x)])).collect();
+            self.p.assume(Cond::Or(ways));
+        }
+        Op { v: Some(v), ..self.held(t, out) }
     }
 
     fn not_void(&self, op: &Op, pos: Pos) -> R<()> {
@@ -5998,6 +6054,10 @@ fn walk<'a>(n: &Node<'a>, f: &mut dyn FnMut(&Node<'a>)) {
             Ex::Diverge(s) => parts.push(Node::S(s)),
             Ex::If(a, b, c) => parts.extend([Node::E(a), Node::E(b), Node::E(c)]),
             Ex::All(_, a, b, c) => parts.extend([Node::E(a), Node::E(b), Node::E(c)]),
+            Ex::Match(e, arms) => {
+                parts.push(Node::E(e));
+                parts.extend(arms.iter().flat_map(|a| &a.body).map(Node::S));
+            }
         },
         Node::S(s) => match &s.k {
             Sk::Let { e, .. } | Sk::Expr(e) | Sk::Assert(e) | Sk::Prove(e) | Sk::Return(Some(e)) => parts.push(Node::E(e)),
@@ -6050,7 +6110,10 @@ fn declares(s: &St, name: &str) -> bool {
     match &s.k {
         Sk::Let { name: n, .. } | Sk::Range(n, ..) => n == name,
         Sk::For(a, b, ..) => a == name || b.as_deref() == Some(name),
-        Sk::Match(_, arms) => arms.iter().any(|a| a.binds.iter().flatten().any(|b| b == name)),
+        Sk::Match(_, arms) => binds(arms, name),
         _ => false,
     }
+}
+fn binds(arms: &[Arm], name: &str) -> bool {
+    arms.iter().any(|a| a.binds.iter().flatten().any(|b| b == name))
 }

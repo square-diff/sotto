@@ -1,0 +1,2 @@
+// error: not exhaustive; it misses none
+fn f(a: int?) -> int { return match a { some(n) => n } }

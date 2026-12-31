@@ -1,0 +1,2 @@
+// error: expected `int`, found `secret int`
+fn f(a: int?, k: secret int) -> int { return match a { some(n) => n  none => k } }

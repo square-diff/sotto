@@ -1,0 +1,11 @@
+// error: each arm of a `match` that gives a value is one expression
+fn f(a: int?) -> int {
+  let x = match a {
+    some(n) => {
+      let m = n + 1
+      m
+    }
+    none => 0
+  }
+  return x
+}

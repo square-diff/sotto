@@ -1,0 +1,5 @@
+// error: no arm of this `match` gives a value
+fn f(a: int?) -> int {
+  let x = match a { some(n) => return n  none => return 0 }
+  return 1
+}

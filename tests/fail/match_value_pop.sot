@@ -1,0 +1,5 @@
+// error: a call that changes a variable must stand alone
+fn f() -> int {
+  var xs = [1]
+  return xs.len() + match xs.pop() { some(n) => n  none => 0 }
+}

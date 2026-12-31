@@ -1,0 +1,4 @@
+// error: this has no value
+fn f(io: Console, a: int?) {
+  let x = match a { some(n) => io.print("{n}")  none => io.print("") }
+}
