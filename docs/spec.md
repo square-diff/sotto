@@ -217,6 +217,7 @@ for i in 0..10 { }        // 0 to 9
 for x in xs { }           // array
 for k, v in m { }         // map
 match e { some(x) => f(x), none => return }   // arms: a block or one statement; commas and new lines are optional
+let n = match e { some(x) => x, none => 0 }   // a value: one expression per arm
 return x
 break
 continue
@@ -246,6 +247,17 @@ match res { ok(x) => { } err(msg) => { } }          // or err(msg, kind)
 ```
 
 Works on enums, optionals and results. Each arm is a block or one statement. Arms are separated by newlines, and must cover every case or end with `_`. A payload variant must bind every field, except that `err` may leave out the kind. For `void!`, write `ok => ...`.
+
+Where an expression is expected, `match` gives a value:
+
+```
+let n = match parse_int(s) { some(n) => n  none => return err("no number: {s}") }
+return match shape { Circle(r) => 3 * r * r  Rect(w, h) => w * h  _ => 0 }
+```
+
+- Each arm is one expression, with or without braces around it, or leaves with `return`, `break`, `continue` or `panic(...)`. At least one must give a value, and all that do must give the same type.
+- At the start of a statement `match` is always a statement, whose arms give nothing.
+- `match xs.pop() { ... }` as a value may only be the whole right side of `let`, `var`, `=` or `return`, as for [`xs.pop()` itself](#changing-values).
 
 ### Contracts
 
@@ -529,7 +541,7 @@ used:
 
 - If the program uses [packages](#packages), what it gives them comes first, in a list of its own: `given to packages`. In `--json` those have `"package": true`.
 - The second has a line for every parameter through which a module gets a capability from another module, the standard library included. Capabilities of `main` are followed through calls, `let`, `?`, `match` and `?? return`. The narrowing is shown in the order it was done, and `in full` means all that `main` was given. If a function is called in several ways, all are listed: `in full; or only "a.example"`.
-- What the compiler does not follow is `limits not known`: a capability from a `var`, a struct, an array, an `if` value or the result of a function. A host or directory that is not a literal or a `const` is `(decided at run time)`. `not reached from main` means that no call leads there.
+- What the compiler does not follow is `limits not known`: a capability from a `var`, a struct, an array, an `if` or `match` value or the result of a function. A host or directory that is not a literal or a `const` is `(decided at run time)`. `not reached from main` means that no call leads there.
 - `Files`, `Net`, `Run` and `Env` have limits; for the other capabilities only the name is shown. `timeout` is not shown as one.
 - `addresses in the text` lists every piece of a string that looks like a URL or a host, with the module that has it, whether it is used for a request or not. It can list too much, such as a path in JSON, and misses an address that is put together from parts, so it helps to read honest code. What holds back other code is `only` and `none`.
 - `Env.get` and `Env.secret` are shown with the name that they read. A type with capabilities inside is shown as `Kit with Net inside`.

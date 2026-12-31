@@ -392,9 +392,11 @@ pub enum Ex {
     Else(Box<E>, Box<E>),
     /// `if c { a } else { b }` as a value.
     If(Box<E>, Box<E>, Box<E>),
+    /// As a value. The body of each arm is one `Sk::Expr`.
+    Match(Box<E>, Vec<Arm>),
     /// `all i in a..b: cond`
     All(String, Box<E>, Box<E>, Box<E>),
-    /// `return`, `break`, `continue` or `panic` on the right of `??`.
+    /// `return`, `break` or `continue` on the right of `??` or as an arm of a `match` that gives a value.
     Diverge(Box<St>),
 }
 
@@ -946,30 +948,7 @@ impl Parser {
                 Sk::For(a, b, e, self.clauses("invariant")?, self.block()?)
             }
         } else if self.eat("match") {
-            let e = self.expr()?;
-            self.want("{")?;
-            self.newlines();
-            let mut arms = vec![];
-            while !self.eat("}") {
-                let pos = self.pos();
-                let name = self.name()?;
-                if self.is(".") {
-                    return fail(pos, "a pattern is only the name of the case, like `Circle(r)`, without its enum");
-                }
-                let binds = if self.eat("(") { Some(self.list(")", |p| p.name())?) } else { None };
-                self.want("=>")?;
-                let body = if self.is("{") {
-                    self.block()?
-                } else {
-                    vec![self.deeper(|p| p.statement())?]
-                };
-                // The next arm may follow on the same line, with or without a comma.
-                if !self.eat(",") && !matches!(self.peek(), T::Id(_)) {
-                    self.end_statement()?;
-                }
-                self.newlines();
-                arms.push(Arm { pos, name, binds, body });
-            }
+            let (e, arms) = self.match_rest(false)?;
             Sk::Match(e, arms)
         } else if self.eat("assert") {
             Sk::Assert(self.expr()?)
@@ -999,7 +978,60 @@ impl Parser {
         Ok(St { pos, k })
     }
 
-    /// `return`, `break` and `continue`: allowed as statements and after `??`.
+    /// What follows `match`. If it gives a value, each body is one expression, which can be a `Diverge`.
+    fn match_rest(&mut self, value: bool) -> R<(E, Vec<Arm>)> {
+        let e = self.expr()?;
+        self.want("{")?;
+        self.newlines();
+        let mut arms = vec![];
+        while !self.eat("}") {
+            let pos = self.pos();
+            let name = self.name()?;
+            if self.is(".") {
+                return fail(pos, "a pattern is only the name of the case, like `Circle(r)`, without its enum");
+            }
+            let binds = if self.eat("(") { Some(self.list(")", |p| p.name())?) } else { None };
+            self.want("=>")?;
+            let body = if value {
+                let e = self.arm_value()?;
+                vec![St { pos: e.pos, k: Sk::Expr(e) }]
+            } else if self.is("{") {
+                self.block()?
+            } else {
+                vec![self.deeper(|p| p.statement())?]
+            };
+            // The next arm may follow on the same line, with or without a comma.
+            if !self.eat(",") && !matches!(self.peek(), T::Id(_)) {
+                self.end_statement()?;
+            }
+            self.newlines();
+            arms.push(Arm { pos, name, binds, body });
+        }
+        Ok((e, arms))
+    }
+
+    /// Braces around it are allowed, as they are needed in an `if` and in the arms of other `match`es.
+    fn arm_value(&mut self) -> R<E> {
+        let one = "each arm of a `match` that gives a value is one expression, or `return`, `break`, `continue` or `panic(...)`";
+        let braces = self.eat("{");
+        if braces {
+            self.newlines();
+        }
+        let pos = self.pos();
+        if ["let", "var", "for", "while", "assert", "prove", "}"].iter().any(|w| self.is(w)) {
+            return fail(pos, one);
+        }
+        let e = if let Some(k) = self.jump()? { E { pos, k: Ex::Diverge(Box::new(St { pos, k })) } } else { self.expr()? };
+        if braces {
+            self.newlines();
+            if !self.eat("}") {
+                return fail(self.pos(), one);
+            }
+        }
+        Ok(e)
+    }
+
+    /// `return`, `break` and `continue`: allowed as statements, after `??` and in a `match` that gives a value.
     fn jump(&mut self) -> R<Option<Sk>> {
         if self.eat("return") {
             let bare = self.is("}") || self.is(";") || self.is(",") || matches!(self.peek(), T::Newline | T::Eof);
@@ -1272,6 +1304,10 @@ impl Parser {
                 Ex::Interp(out)
             }
             T::P("if") => self.if_value(pos)?,
+            T::P("match") => {
+                let (e, arms) = self.deeper(|p| p.match_rest(true))?;
+                Ex::Match(Box::new(e), arms)
+            }
             t => return fail(pos, format!("expected an expression, found {}", describe(&t))),
         };
         Ok(E { pos, k })

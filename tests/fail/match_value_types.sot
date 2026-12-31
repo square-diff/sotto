@@ -1,0 +1,5 @@
+// error: expected `int`, found `str`
+fn f(a: int?) -> int {
+  let x = match a { some(n) => n  none => "none" }
+  return x
+}

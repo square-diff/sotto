@@ -72,7 +72,8 @@ test "hash" { assert sha.hash("abc").starts_with("ba7816bf") }
 - `?` returns early: results in functions returning `U!`, optionals in functions returning `U?`.
 - No int/float mixing: `float(n)`, `int(x)`. Overflow, bad index, division by zero stop the program, and print where and the calls that led there.
   Use `+% -% *%` to wrap.
-- `if` can give a value, one expression per branch: `let s = if n == 1 { "day" } else { "days" }`. `match` cannot: declare a `var` first and assign to it.
+- `if` and `match` can give a value, one expression per branch: `let s = if n == 1 { "day" } else { "days" }`. In such a `match` an arm can also leave:
+  `let n = match parse_line(s) { ok(n) => n  err(why) => return err("line {i}: {why}") }`, or with `break`, `continue` or `panic("...")`. For more than one expression, use a function.
 - `match` works on enums, `some(x)`/`none`, `ok(x)`/`err(msg)` or `err(msg, kind)`. For ints and strings use `if`. For `void!` write `ok => ...`.
 - Operators go at the end of a line, not the start of the next.
 - `==` compares whole values, arrays, maps, structs and enums included: `assert xs == [1, 2]`, `x == none`.

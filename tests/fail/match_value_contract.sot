@@ -1,0 +1,4 @@
+// error: a contract cannot leave the function
+fn f(a: int?) -> int
+  requires match a { some(n) => n > 0  none => return 0 }
+{ return 1 }

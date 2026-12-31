@@ -982,6 +982,7 @@ for body, name, cap in [("  p.f(net)", "f", "Net"), ("  p.f(net.timeout(5))", "f
 # Through functions of the program, for every way to call them. One that `main` never reaches is not judged.
 go = "fn go(n: Net) { p.f(n) }"
 assert package("  go(net.none())", go) == [] and package("  go(net.none())\n  go(net)", go) == refused("f", "Net") and package("", go) == []
+assert package("  p.f(match some(1) { some(_) => net  none => net.none() })") == refused("f", "Net")
 # However the path is written, but only below `vendor`, and not for the package on its own.
 write("lib/p.sot", "fn f(n: Net) { }\n")
 os.symlink("../lib", "vendor/linked")
