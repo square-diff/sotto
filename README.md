@@ -161,7 +161,7 @@ Most of the rest were in helper functions that the contracts themselves rely on.
 Version 0.8 is new and has had no outside security review. Do not rely on it alone to contain
 hostile code or to protect real keys.
 
-- No generic structs, closures, threads, HTTP server or package manager yet.
+- No generic enums, interfaces, closures, threads, HTTP server or package manager yet.
 - The kernel sandbox behind the language rules works on macOS only, and does not know host names.
 - HTTP needs the system's libcurl, which macOS and most Linux systems have.
 - A mistake in the prover would remove a check that was needed. Two such mistakes were found and fixed

@@ -19,7 +19,7 @@ Its goals, and the mechanism behind each:
 
 - Comments run from `//` to the end of the line.
 - The characters that change the direction of text, U+202A to U+202E and U+2066 to U+2069, are refused everywhere, because code could look different from what it does. In a string, write their bytes with `\x`.
-- A newline ends a statement when the last token could end one (a name, literal, `)`, `]`, `}`, `?`, `!`, `return`, `break`, `continue`). Newlines inside `(...)` and `[...]` are ignored. `;` also ends a statement. So a binary operator goes at the end of a line, never at the start of the next.
+- A newline ends a statement when the last token could end one (a name, literal, `)`, `]`, `}`, `?`, `!`, `return`, `break`, `continue`, the `>` of a type). Newlines inside `(...)` and `[...]` are ignored. `;` also ends a statement. So a binary operator goes at the end of a line, never at the start of the next.
 - `else` may follow the `}` on the same line or start a new one.
 - Identifiers: `[A-Za-z_][A-Za-z0-9_]*`. `_` alone discards a value.
 - Integers: `42`, `1_000`, `0xff`. Floats need digits on both sides of the dot: `1.5`, `2.0e-3`. Byte literals: `'a'` is the int 97.
@@ -44,6 +44,7 @@ Its goals, and the mechanism behind each:
 | `ErrorKind` | built-in enum of error kinds (section 10), unless the module has its own |
 | `secret T` | secret value of any type but a capability; `secret [T]` is the same type as `[secret T]` |
 | `Name` | struct or enum; `alias.Name` from an imported module |
+| `Name<A, B>` | generic struct (section 3) |
 | `Console Files Net Run Env Clock Random Declassify` | capabilities (section 8) |
 | `Response Request` | structs that go with `Net`, unless the module has its own |
 | `Exit Start` | structs that go with `Run`, unless the module has its own |
@@ -124,11 +125,31 @@ fn index_of<T>(xs: [T], x: T) -> int? {
 let at = index_of(["a", "b"], "b")   // T is str
 ```
 
-- The arguments of a call tell what each type parameter is, from left to right, so each must be in the type of a parameter. An argument without a type of its own, like `[]` or `none`, tells nothing. Types cannot be given at the call.
+- The arguments of a call tell what each type parameter is, from left to right. An argument without a type of its own, like `[]` or `none`, tells nothing. What they leave open, the type that is wanted from the call tells, as in `let xs: [int] = empty()`. So each type parameter must be in the type of a parameter or of the result. Types cannot be given at the call.
 - A type parameter stands for any type that `==` can compare. So it cannot be or hold a secret, a result, a function or a capability. It cannot be the key of a map.
 - The body is checked once, where it is written, and must work for every such type. A value of type `T` can be stored, passed on and compared with `==` and `!=`.
 - The compiler makes a version for each type in use, up to 100 for one function, so a generic function is as fast as one written by hand. `sotto prove` counts a check as proved if it is proved in every version.
 - `sort_by` does not take a generic function, and `main` cannot be one.
+
+### Generic structs
+
+```
+struct Queue<T> { private items: [T], private head: int }
+
+fn new<T>() -> Queue<T> { return Queue(items: [], head: 0) }
+fn add<T>(q: mut Queue<T>, x: T) { q.items.push(x) }
+
+var q: Queue<str> = new()
+q.add("a")
+let p = Pair(a: 1, b: "x")   // Pair<int, str>
+```
+
+- In a type, a generic struct is always written with its types: `Queue<int>`, `queue.Queue<[str]>`, `Queue<T>` in a generic function. `Queue<int>` and `Queue<str>` are different types.
+- Where one is made, the types are left out. The fields tell what they are, and else the type that is wanted, as for generic functions.
+- What can stand for a type parameter is the same as for generic functions, and each must be used in a field. The struct can have other fields of any type, such as a `secret str` or a capability.
+- Functions of its module that take one first are its methods. One that takes a `Queue<int>` can only be called on that.
+- It can hold itself through an array, a map or an enum, like `struct Tree<T> { value: T, kids: [Tree<T>] }`. One struct can be used for up to 1000 types, counting those in generic functions.
+- Enums cannot be generic.
 
 ### Function values
 
@@ -513,4 +534,4 @@ chmod +x .git/hooks/pre-merge-commit
 
 ## 12. Not in 0.8
 
-Generic structs and enums, bounds on type parameters, interfaces, closures, threads, HTTP servers and other network protocols, a package manager.
+Generic enums, bounds on type parameters, interfaces, closures, threads, HTTP servers and other network protocols, a package manager.

@@ -1,0 +1,23 @@
+// First in, first out. Other modules cannot see how it is stored.
+struct Queue<T> { private items: [T], private head: int }
+
+fn new<T>() -> Queue<T> { return Queue(items: [], head: 0) }
+fn of<T>(items: [T]) -> Queue<T> { return Queue(items: items, head: 0) }
+fn add<T>(q: mut Queue<T>, x: T) ensures q.size() == old(q).size() + 1 { q.items.push(x) }
+fn take<T>(q: mut Queue<T>) -> T? {
+  if q.head >= q.items.len() { return none }
+  let x = q.items[q.head]
+  q.head += 1
+  return some(x)
+}
+fn size<T>(q: Queue<T>) -> int { return q.items.len() - q.head }
+fn map<A, B>(q: Queue<A>, f: fn(A) -> B) -> Queue<B> {
+  var out: Queue<B> = new()
+  for x in q.items[q.head..] { out.add(f(x)) }
+  return out
+}
+fn sum(q: Queue<int>) -> int {
+  var total = 0
+  for x in q.items[q.head..] { total += x }
+  return total
+}

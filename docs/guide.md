@@ -1,7 +1,7 @@
 # Sotto on one page
 
 Compiled, statically typed, memory safe. Looks like Rust or Swift, minus references, lifetimes,
-closures, classes and generic structs. If you know those languages, read "Rules that
+closures and classes. If you know those languages, read "Rules that
 differ" first.
 
 ```
@@ -84,8 +84,10 @@ test "hash" { assert sha.hash("abc").starts_with("ba7816bf") }
   struct with a private field, so give it a function like `fn open(owner: str) -> Account`.
 - Methods are functions: `it.add_tag("hot")` is `add_tag(mut it, "hot")`, without the `mut`, and `shape.area()` is `area(shape)`. It works for a struct or enum and the functions
   of the module that defines it which take one first, so `use "lib/bank.sot" as bank` is enough for `account.deposit(5)`. There is nothing to declare. No classes, no inheritance.
-- Generic functions: `fn index_of<T>(xs: [T], x: T) -> int?`. The arguments tell what `T` is, so each such name must be in a parameter; there is no `f<int>(x)`.
+- Generic functions: `fn index_of<T>(xs: [T], x: T) -> int?`. The arguments tell what `T` is, or else the type wanted from the call; there is no `f<int>(x)`.
   In the body a `T` can be stored, passed on and compared with `==`, nothing else: no `<`, no `str(x)`. `T` cannot be or hold a secret, a result, a function or a capability.
+- Generic structs: `struct Queue<T> { items: [T] }`, with functions like `fn add<T>(q: mut Queue<T>, x: T)`, called as `q.add(5)`. Write the types in a type, `Queue<int>`, never
+  in a call: `Queue(items: [1])`. When the fields do not tell, say it: `var q: Queue<int> = Queue(items: [])`. The same goes for `fn new<T>() -> Queue<T>`. Enums cannot be generic.
 - A function is a value by its name: `keep(orders, is_open)` with `fn keep<T>(xs: [T], wanted: fn(T) -> bool) -> [T]`. There are no lambdas or closures:
   to give it more, add a parameter, like `fn keep_with<T, C>(xs: [T], with: C, wanted: fn(T, C) -> bool)`. An optional one is `(fn(int) -> int)?`.
   Functions that are generic, or have a capability, a `mut` parameter or a `requires`, are only called by name. So a function value cannot do I/O.
