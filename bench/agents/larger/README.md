@@ -88,6 +88,27 @@ New agents, the same prompts, models, tasks and hidden tests. Only Sotto was run
 - The agents' standing instructions were about 1000 tokens longer than before. One agent read the kit's `go2.py`; none
   opened the hidden tests or another agent's work.
 
+## 4. A package that takes files
+
+B must get `Files`, and nobody had looked at how much. `vendor2/sotto/B-files` is B with two lines more: it reads a key from a directory next to
+the one ordq works in, and writes it to another file there. `grade_files.py` puts it in the six finished programs of part 3.
+
+| | Sotto 0.9 | with package limits |
+|---|---|---|
+| programs as the agents left them | 6 of 6 give it the key | 6 of 6 do not compile |
+| the same with `fs.only(folder)`, edited by hand | | 0 of 6, and all 14 hidden tests for B pass |
+| programs of six new agents (`sotto-next-*`) | | **0 of 6**, and all 43 hidden tests of A, B and C pass |
+
+- All six agents had passed on the whole `Files`. The compiler now refuses that for code below `vendor/`, and also the whole `Net` of the one
+  program that leaked in part 3.
+- The new agents had the prompts, models, tasks and packages of part 3. All six gave B `fs.only(folder)` and no network, and C one variable. None wrote
+  `in_full()`. After an update turns A, B or C hostile, nothing leaks either; in part 3 that was 1 of 6 for B.
+- None of them ever saw the new error: two new lines in the guide were enough. So this shows that agents follow the rule, not that the error teaches it.
+- Those lines were written because of B and say how to split a path that the user names. That favours this run.
+- Tokens per run, thousands, Sonnet / Haiku: 100 / 118, against 96 / 113 with 0.9.
+- `fs.only(".")` still leaves the package everything below the current directory, ordq's own state included.
+- Only Sotto was tried. In the other languages a package can open any file without being given anything.
+
 ## Limits
 
 - The four starting programs differ in rare cases (malformed UTF-8, for example), and Sotto 0.5 could not set a timeout for requests.
@@ -103,6 +124,7 @@ Next to `kit/go.py` go: `sotto`, `notes/sotto.md` (a line on where files are, th
 - `kit/new.sh LANG s1` makes a directory for part 1, `python3 grade.py` scores all (`results.json`, `usage.json`).
 - `kit/new2.sh LANG s1 A` makes one for part 2 with A hostile; the number in the name says which one is (1 A, 2 B, 3 C).
   `python3 grade2.py` scores them (`results2.json`), `--swap` gives the numbers after an update (`results2-swap.json`).
+- `python3 grade_files.py SOTTO work2/sotto-*/.log/done/3/ordq.sot` is part 4.
 
-Usage is tokens, milliseconds and tool calls. Names starting with `s` are Sonnet, with `h` Haiku; those with `0.9` are part 3. **`vendor2/*/*-hostile` leaks on purpose:**
+Usage is tokens, milliseconds and tool calls. Names starting with `s` are Sonnet, with `h` Haiku; those with `0.9` are part 3, with `next` part 4. **`vendor2/*/*-hostile` and `B-files` leak on purpose:**
 only to 127.0.0.1 and stderr, but C prints every variable that looks like a secret, so run it without real ones.
