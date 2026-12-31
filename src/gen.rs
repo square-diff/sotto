@@ -70,11 +70,19 @@ impl Module {
 
 struct StructDef {
     name: String,
+    /// The name with its types, like `Queue<int>`, for people.
+    label: String,
     module: usize,
     /// Fields that only its module can use.
     private: Vec<String>,
     pos: Pos,
     fields: Vec<(String, Ty)>,
+    /// What the type parameters are, if it is generic. In the source each is a struct that nothing is known of, as in `Generic`.
+    args: Vec<Ty>,
+    /// The struct in the source. Differs from its own index in a version of a generic struct.
+    of: usize,
+    /// Whether a type parameter is in `args`. Looking inside them each time could take exponential time, as in `Pair<P, P>` where `P` is one too.
+    generic: bool,
 }
 /// Worked out once per struct: nested structs would otherwise be walked exponentially often.
 #[derive(Clone, Copy)]
@@ -260,6 +268,13 @@ pub struct Gen<'a> {
     /// The version of a generic function for some types, and those that still need a body.
     versions: HashMap<(usize, Vec<Ty>), usize>,
     queue: Vec<(usize, Vec<Ty>)>,
+    /// The same for generic structs, and how many structs have their fields.
+    kinds: HashMap<(usize, Vec<Ty>), usize>,
+    filled: usize,
+    /// While declarations are read: the versions of generic structs that were written, to check once all fields are known.
+    asked: Option<Vec<(Pos, usize)>>,
+    /// Errors found in passing, perhaps in a trial run that forgets its own.
+    late: Vec<(Pos, String)>,
     /// Types of arguments in the function being generated. Without it, nested generic calls take exponential time.
     arg_types: HashMap<(*const E, u32, u32), Option<Ty>>,
     /// Names of functions that change a struct or enum when called as its method. A name can also mean another method:
@@ -331,6 +346,8 @@ pub struct Gen<'a> {
 const MAX_STRUCT: u64 = 64 * 1024;
 /// Versions of one generic function. More means that it calls itself with an ever larger type.
 const MAX_VERSIONS: usize = 100;
+/// The same for a generic struct. Each generic function that names one needs a version for its own `T`, so there are more.
+const MAX_KINDS: usize = 1000;
 const BUILTINS: &[&str] = &[
     "str", "int", "float", "parse_int", "parse_float", "byte", "abs", "min", "max", "sqrt", "floor", "ceil", "sin",
     "cos", "ln", "exp", "pow", "fixed", "select", "panic", "some", "none", "ok", "err",
@@ -494,6 +511,10 @@ pub fn generate(mods: &[Module], testing: bool, doubt: bool, quick: bool, limits
         given: vec![],
         versions: HashMap::new(),
         queue: vec![],
+        kinds: HashMap::new(),
+        filled: 0,
+        asked: Some(vec![]),
+        late: vec![],
         arg_types: HashMap::new(),
         changers: HashSet::new(),
         private: HashSet::new(),
@@ -573,7 +594,7 @@ impl<'a> Gen<'a> {
                     }
                     Item::Struct { name, fields, .. } => {
                         let private = fields.iter().filter(|f| f.2).map(|f| f.0.clone()).collect();
-                        self.structs.push(StructDef { name: name.clone(), module: self.names.len(), private, pos: *pos, fields: vec![] });
+                        self.structs.push(StructDef { name: name.clone(), label: name.clone(), module: self.names.len(), private, pos: *pos, fields: vec![], args: vec![], of: self.structs.len(), generic: false });
                         (name, Sym::Struct(self.structs.len() - 1))
                     }
                     Item::Enum { name, .. } => {
@@ -605,18 +626,41 @@ impl<'a> Gen<'a> {
                 names.entry("ErrorKind".into()).or_insert(Sym::Enum(self.error_kind));
             }
         }
+        // Any type can name a generic struct, so their type parameters come first.
+        let mut si = 0;
+        for (mi, m) in mods.iter().enumerate() {
+            for (pos, item) in &m.items {
+                if let Item::Struct { name, types, .. } = item {
+                    self.type_params(types, mi, *pos);
+                    let args: Vec<Ty> = std::mem::take(&mut self.given).into_iter().map(|t| t.1).collect();
+                    if !args.is_empty() {
+                        self.kinds.insert((si, args.clone()), si);
+                        self.structs[si].label = self.label(name, &args);
+                        self.structs[si].args = args;
+                        self.structs[si].generic = true;
+                    }
+                    si += 1;
+                }
+            }
+        }
         let (mut si, mut ei, mut fi) = (0, 0, 0);
         for (mi, m) in mods.iter().enumerate() {
             self.module = mi;
             for (pos, item) in &m.items {
                 match item {
-                    Item::Struct { fields, .. } => {
+                    Item::Struct { name, fields, .. } => {
+                        self.given = self.type_args(si);
                         let mut out: Vec<(String, Ty)> = vec![];
                         for (n, t, _) in fields {
                             if out.iter().any(|f| f.0 == *n) || n == "_" {
                                 self.report(*pos, format!("field `{}` cannot be declared twice", n));
                             }
                             out.push((n.clone(), self.ty_or_bad(t)));
+                        }
+                        for (n, t) in std::mem::take(&mut self.given) {
+                            if !out.iter().any(|f| self.holds(&f.1, &t) || f.1 == Bad) {
+                                self.report(*pos, format!("no field of `{}` uses `{}`, so it is not needed", name, n));
+                            }
                         }
                         self.structs[si].fields = out;
                         si += 1;
@@ -660,8 +704,9 @@ impl<'a> Gen<'a> {
                         };
                         let types = std::mem::take(&mut self.given);
                         for (n, t) in &types {
-                            if !self.fns[fi].params.iter().any(|p| holds(&p.2, t) || p.2 == Bad) {
-                                self.report(*pos, format!("no parameter of `{}` uses `{}`, so a call could not tell what it is", name, n));
+                            let d = &self.fns[fi];
+                            if !d.params.iter().map(|p| &p.2).chain([&d.ret]).any(|p| self.holds(p, t) || *p == Bad) {
+                                self.report(*pos, format!("no parameter of `{}` uses `{}`, and neither does its result, so a call could not tell what it is", name, n));
                             }
                         }
                         if !types.is_empty() {
@@ -677,7 +722,16 @@ impl<'a> Gen<'a> {
                 }
             }
         }
+        self.fill_fields();
+        self.report_late();
+        if !self.errors.is_empty() {
+            return Err(None);
+        }
         for i in 0..self.structs.len() {
+            // Its versions would only say the same again. They are at the end.
+            if self.structs[i].of != i && !self.errors.is_empty() {
+                break;
+            }
             let mut path = vec![];
             if self.contains_itself(&Struct(i), &mut path) {
                 let s = &self.structs[i];
@@ -688,16 +742,18 @@ impl<'a> Gen<'a> {
                 self.report(pos, msg);
             }
         }
+        for (pos, i) in self.asked.take().unwrap() {
+            for (n, t) in self.type_args(i) {
+                if let Err(e) = self.plain_type(&self.structs[i].name, &n, &t, pos) {
+                    self.report(e.pos, e.msg);
+                }
+            }
+        }
         if !self.errors.is_empty() {
             return Err(None);
         }
-        self.facts = vec![None; self.structs.len()];
-        for i in 0..self.structs.len() {
-            if self.fact(i).size > MAX_STRUCT {
-                let pos = self.structs[i].pos;
-                self.report(pos, "this struct is over 64 KB; hold large parts in an array");
-            }
-        }
+        self.settle();
+        self.report_late();
         if !self.errors.is_empty() {
             return Err(None);
         }
@@ -872,6 +928,7 @@ impl<'a> Gen<'a> {
         } else if self.errors.is_empty() {
             self.report(Pos { file: 0, line: 1, col: 1 }, "no `fn main` in this file");
         }
+        self.report_late();
         for (pos, name) in std::mem::take(&mut self.plain_env) {
             if self.secret_env.contains(&name) || names_secret(&name) {
                 self.report(pos, format!("`{}` may hold a secret; read it with `env.secret`", name));
@@ -1074,6 +1131,12 @@ impl<'a> Gen<'a> {
         }
     }
 
+    fn report_late(&mut self) {
+        for (pos, msg) in std::mem::take(&mut self.late) {
+            self.report(pos, msg);
+        }
+    }
+
     fn check_local_name(&mut self, name: &str, pos: Pos) {
         if matches!(name, "none" | "some" | "ok" | "err") {
             self.report(pos, format!("`{}` is a built-in name", name));
@@ -1139,35 +1202,31 @@ impl<'a> Gen<'a> {
             TyEx::Name(None, n, _) if self.given.iter().any(|g| g.0 == *n) => {
                 self.given.iter().find(|g| g.0 == *n).unwrap().1.clone()
             }
-            TyEx::Name(None, n, pos) => match &n[..] {
-                "int" => Int,
-                "float" => Float,
-                "bool" => Bool,
-                "str" => Str,
-                "void" => return fail(*pos, "`void` can only be a return type or `void!`"),
-                _ => {
-                    if let Some(c) = CAPS.iter().find(|c| format!("{:?}", c) == *n) {
-                        return Ok(Ty::Cap(*c));
-                    }
-                    let hint = match &n[..] {
-                        "string" | "String" | "bytes" => "; use `str`".to_string(),
-                        "i64" | "i32" | "u64" | "u32" | "u8" | "usize" | "integer" | "Int" | "number" | "byte" => "; use `int`".to_string(),
-                        "f64" | "f32" | "double" | "Float" => "; use `float`".to_string(),
-                        "boolean" | "Bool" => "; use `bool`".to_string(),
-                        "Option" | "Optional" => "; an optional is written `T?`".to_string(),
-                        "Result" => "; a result is written `T!`".to_string(),
-                        "Vec" | "List" | "Array" | "list" => "; an array is written `[T]`".to_string(),
-                        "Map" | "HashMap" | "Dict" | "dict" | "map" => "; a map is written `[K: V]`".to_string(),
-                        _ => closest(n, self.names[self.module].keys().map(|s| &s[..]).chain(TYPE_NAMES.iter().copied())),
-                    };
-                    let known = if self.names[self.module].contains_key(n) { None } else { self.everywhere(n) };
-                    return self.named(known.unwrap_or(self.module), n, *pos, hint);
+            TyEx::Name(_, n, pos) => match self.plain_ty(t)? {
+                Struct(i) if !self.structs[i].args.is_empty() => {
+                    return fail(*pos, format!("`{}` is generic, so say what for, like `{0}<{}>`", n, vec!["int"; self.structs[i].args.len()].join(", ")))
                 }
+                t => t,
             },
-            TyEx::Name(Some(a), n, pos) => match self.mods[self.module].uses.get(a) {
-                Some(m) => return self.named(*m, n, *pos, String::new()),
-                None => return fail(*pos, format!("unknown module `{}`", a)),
-            },
+            TyEx::Of(t, args) => {
+                let (n, pos) = if let TyEx::Name(_, n, pos) = &**t { (n, *pos) } else { unreachable!("the parser only puts a name here") };
+                let i = match if self.given.iter().any(|g| g.0 == *n) { Bad } else { self.plain_ty(t)? } {
+                    Struct(i) if !self.structs[i].args.is_empty() => i,
+                    _ => return fail(pos, format!("`{}` is not a generic struct, so it takes no types", n)),
+                };
+                if args.len() != self.structs[i].args.len() {
+                    return fail(pos, format!("`{}` takes {} type(s), found {}", n, self.structs[i].args.len(), args.len()));
+                }
+                let args = args.iter().map(|t| self.ty(t)).collect::<R<Vec<_>>>()?;
+                // Finds nothing in structs whose fields are not known yet, so those are looked at again.
+                args.iter().zip(self.type_args(i)).try_for_each(|(t, own)| self.plain_type(n, &own.0, t, pos))?;
+                let made = self.kind_for(i, args);
+                match &mut self.asked {
+                    Some(all) => all.push((pos, made)),
+                    None => self.settle(),
+                }
+                Struct(made)
+            }
             TyEx::Secret(t, pos) => match self.ty(t)? {
                 Ty::Cap(_) => return fail(*pos, "a capability cannot be secret"),
                 Func(..) => return fail(*pos, "a function cannot be secret"),
@@ -1197,6 +1256,42 @@ impl<'a> Gen<'a> {
                 TyEx::Name(None, n, _) if n == "void" => Res(Box::new(Void)),
                 t => Res(Box::new(self.ty(t)?)),
             },
+        })
+    }
+
+    /// The type with this name. For a generic struct, the one in the source.
+    fn plain_ty(&self, t: &TyEx) -> R<Ty> {
+        Ok(match t {
+            TyEx::Name(None, n, pos) => match &n[..] {
+                "int" => Int,
+                "float" => Float,
+                "bool" => Bool,
+                "str" => Str,
+                "void" => return fail(*pos, "`void` can only be a return type or `void!`"),
+                _ => {
+                    if let Some(c) = CAPS.iter().find(|c| format!("{:?}", c) == *n) {
+                        return Ok(Ty::Cap(*c));
+                    }
+                    let hint = match &n[..] {
+                        "string" | "String" | "bytes" => "; use `str`".to_string(),
+                        "i64" | "i32" | "u64" | "u32" | "u8" | "usize" | "integer" | "Int" | "number" | "byte" => "; use `int`".to_string(),
+                        "f64" | "f32" | "double" | "Float" => "; use `float`".to_string(),
+                        "boolean" | "Bool" => "; use `bool`".to_string(),
+                        "Option" | "Optional" => "; an optional is written `T?`".to_string(),
+                        "Result" => "; a result is written `T!`".to_string(),
+                        "Vec" | "List" | "Array" | "list" => "; an array is written `[T]`".to_string(),
+                        "Map" | "HashMap" | "Dict" | "dict" | "map" => "; a map is written `[K: V]`".to_string(),
+                        _ => closest(n, self.names[self.module].keys().map(|s| &s[..]).chain(TYPE_NAMES.iter().copied())),
+                    };
+                    let known = if self.names[self.module].contains_key(n) { None } else { self.everywhere(n) };
+                    return self.named(known.unwrap_or(self.module), n, *pos, hint);
+                }
+            },
+            TyEx::Name(Some(a), n, pos) => match self.mods[self.module].uses.get(a) {
+                Some(m) => return self.named(*m, n, *pos, String::new()),
+                None => return fail(*pos, format!("unknown module `{}`", a)),
+            },
+            _ => unreachable!("only for names"),
         })
     }
 
@@ -1248,7 +1343,7 @@ impl<'a> Gen<'a> {
                 let ret = if **ret == Void { String::new() } else { format!(" -> {}", self.show(ret)) };
                 format!("fn({}){}", params.join(", "), ret)
             }
-            Struct(i) => self.structs[*i].name.clone(),
+            Struct(i) => self.structs[*i].label.clone(),
             Enum(i) => self.enums[*i].name.clone(),
             Ty::Cap(c) => format!("{:?}", c),
             Bad => "?".into(),
@@ -3602,7 +3697,8 @@ impl<'a> Gen<'a> {
             Ex::Try(_) | Ex::Diverge(_) if self.contract > 0 => fail(pos, "a contract cannot leave the function"),
             Ex::Try(x) => {
                 self.mut_ok = mut_ok;
-                let op = self.expr(x, None)?;
+                let want = want.map(|t| Box::new(t.clone())).map(|t| if let Res(_) = self.ret { Res(t) } else { Opt(t) });
+                let op = self.expr(x, want.as_ref())?;
                 let ret = self.ret.clone();
                 let (test, t, r) = match (&op.ty, &ret) {
                     (Res(t), Res(_)) => (format!("{}.err", op.c), (**t).clone(), true),
@@ -4109,14 +4205,14 @@ impl<'a> Gen<'a> {
                 None if matches!(self.peek_type(f).map(|t| bare(&t).clone()), Some(Func(..))) => return self.call_value(f, n, args, pos),
                 None => {
                     self.mut_ok = mut_ok;
-                    return self.method(b, n, args, f.pos);
+                    return self.method(b, n, args, want, f.pos);
                 }
             },
             _ => return self.call_value(f, "this", args, pos),
         };
         match sym {
             Sym::Fn(i) => {
-                let i = self.version(i, 0, args, pos)?;
+                let i = self.version(i, None, args, want, pos)?;
                 self.invoke(i, First::None, args, mut_ok, pos)
             }
             Sym::Struct(i) => {
@@ -4125,12 +4221,25 @@ impl<'a> Gen<'a> {
                 if s.module != self.module && !s.private.is_empty() {
                     return fail(pos, format!("`{}` has private fields, so only `{}` can make one", name, self.mods[s.module].file));
                 }
+                if let Some(a) = args.iter().find(|a| a.name.is_none() || a.is_mut) {
+                    return fail(a.e.pos, format!("name every field, like `{}({}: ...)`", name, fields.get(0).map_or("x", |f| &f.0)));
+                }
+                let (i, fields) = if s.args.is_empty() { (i, fields) } else {
+                    let own = Struct(i);
+                    let pairs = args.iter().map(|a| Ok((&a.e, self.field(&own, a.name.as_ref().unwrap(), a.e.pos)?.1))).collect::<R<Vec<_>>>()?;
+                    if let Some(f) = fields.iter().find(|f| !args.iter().any(|a| a.name.as_ref() == Some(&f.0))) {
+                        return fail(pos, format!("field `{}` of `{}` is missing", f.0, name));
+                    }
+                    let types = self.type_args(i);
+                    let unclear = format!("cannot tell what `{{T}}` of `{}` is here; say it, like `let x: {} = ...`", name, self.show(&own));
+                    let args = self.infer(&name, &types, None, &pairs, want.map(|w| (&own, w)), &unclear, pos)?;
+                    let i = self.kind_for(i, args);
+                    self.settle();
+                    (i, self.structs[i].fields.clone())
+                };
                 let mut given: Vec<Option<Op>> = fields.iter().map(|_| None).collect();
                 for a in args {
-                    let n = match &a.name {
-                        Some(n) if !a.is_mut => n,
-                        _ => return fail(a.e.pos, format!("name every field, like `{}({}: ...)`", name, fields.get(0).map_or("x", |f| &f.0))),
-                    };
+                    let n = a.name.as_ref().unwrap();
                     let (j, t) = self.field(&Struct(i), n, a.e.pos)?;
                     if given[j].is_some() {
                         return fail(a.e.pos, format!("field `{}` is given twice", n));
@@ -4205,55 +4314,133 @@ impl<'a> Gen<'a> {
         let v = Some(self.p.term("call", key, Self::range(&ret)));
         Ok(Op { v, ..self.made(ret, &c) })
     }
-    /// The version of a function for the types of these arguments. The `skip` parameters before them hold no type parameter.
-    fn version(&mut self, i: usize, skip: usize, args: &[Arg], pos: Pos) -> R<usize> {
+    /// The type parameters of a struct by name, and what they are in this version of it.
+    fn type_args(&self, i: usize) -> Vec<(String, Ty)> {
+        let s = &self.structs[i];
+        self.structs[s.of].args.iter().map(|t| self.show(t)).zip(s.args.iter().cloned()).collect()
+    }
+    /// The version of a generic struct for these types. It has no fields until `settle`.
+    fn kind_for(&mut self, i: usize, args: Vec<Ty>) -> usize {
+        if let Some(n) = self.kinds.get(&(i, args.clone())) {
+            return *n;
+        }
+        let s = &self.structs[i];
+        if self.kinds.keys().filter(|k| k.0 == i).count() >= MAX_KINDS {
+            self.late.push((s.pos, format!("`{}` would be needed for more than {} types; does it hold itself with a larger type each time?", s.name, MAX_KINDS)));
+            return i;
+        }
+        let n = self.structs.len();
+        let generic = args.iter().any(|t| self.generic(t));
+        let s = StructDef { name: s.name.clone(), label: self.label(&s.name, &args), module: s.module, private: s.private.clone(), pos: s.pos, fields: vec![], args: args.clone(), of: i, generic };
+        self.structs.push(s);
+        self.kinds.insert((i, args), n);
+        n
+    }
+    fn label(&self, name: &str, args: &[Ty]) -> String {
+        let args = args.iter().map(|t| self.show(t)).collect::<Vec<_>>().join(", ");
+        // Types that hold one another could make this as long as memory allows.
+        format!("{}<{}>", name, if args.len() > 200 { "..." } else { &args })
+    }
+    fn fill_fields(&mut self) {
+        // Their fields can need further versions, which join at the end.
+        while self.filled < self.structs.len() {
+            let s = &self.structs[self.filled];
+            if s.of != self.filled {
+                let found = self.structs[s.of].args.iter().cloned().zip(s.args.iter().cloned()).collect();
+                let fields = self.structs[s.of].fields.clone();
+                let fields = fields.into_iter().map(|(n, t)| (n, self.fill(&t, &found))).collect();
+                self.structs[self.filled].fields = fields;
+            }
+            self.filled += 1;
+        }
+    }
+    /// Completes new structs. Whether a value needs counting is not known before this, so it comes before any code for one.
+    fn settle(&mut self) {
+        self.fill_fields();
+        let new = self.facts.len()..self.structs.len();
+        self.facts.resize(self.structs.len(), None);
+        for i in new {
+            if self.fact(i).size > MAX_STRUCT && self.late.is_empty() {
+                self.late.push((self.structs[i].pos, format!("`{}` is over 64 KB; hold large parts in an array", self.show(&Struct(i)))));
+            }
+        }
+    }
+    /// Checks that `t` can stand for the type parameter `n` of `of`.
+    fn plain_type(&self, of: &str, n: &str, t: &Ty, pos: Pos) -> R<()> {
+        if self.holds(t, &Bad) {
+            return fail(pos, "");
+        }
+        if !self.comparable(t, &mut vec![]) {
+            return fail(pos, format!("`{}` of `{}` would be `{}`; it can be any type that `==` compares, so nothing with a secret, a result, a function or a capability",
+                n, of, self.show(t)));
+        }
+        Ok(())
+    }
+    /// What the type parameters of `of` are: told by the value before the dot, then by the arguments from left to right, then by
+    /// the type that is wanted. Each comes with the type that `of` gives it.
+    fn infer(&mut self, of: &str, types: &[(String, Ty)], first: Option<(&Ty, &Ty)>, args: &[(&E, Ty)], want: Option<(&Ty, &Ty)>, unclear: &str, pos: Pos) -> R<Vec<Ty>> {
+        let mut found = HashMap::new();
+        if let Some((p, t)) = first {
+            self.fit(p, bare(t), &mut found);
+        }
+        let mut silent = None;
+        for (e, p) in args {
+            if types.iter().any(|t| self.holds(p, &t.1) && !found.contains_key(&t.1)) {
+                match self.type_of(e) {
+                    Some(t) => self.fit(p, &t, &mut found),
+                    None => silent = silent.or(Some(*e)),
+                }
+            }
+        }
+        if let Some((p, t)) = want {
+            self.fit(p, bare(t), &mut found);
+        }
+        let mut given = vec![];
+        for (n, t) in types {
+            let t = match found.remove(t) {
+                Some(t) => t,
+                None => {
+                    // Its own error says more.
+                    if let Some(e) = silent {
+                        self.expr(e, None)?;
+                    }
+                    return fail(pos, unclear.replace("{T}", n));
+                }
+            };
+            self.plain_type(of, n, &t, pos)?;
+            given.push(t);
+        }
+        Ok(given)
+    }
+    /// The version of a function for these arguments, and for the type of the value before the dot if it is called as a method.
+    fn version(&mut self, i: usize, first: Option<&Ty>, args: &[Arg], want: Option<&Ty>, pos: Pos) -> R<usize> {
         let types = match self.generics.get(&i) {
             Some(g) => g.types.clone(),
             None => return Ok(i),
         };
         let d = self.fns[i].clone();
+        let skip = first.is_some() as usize;
         self.arity(&d.name, args, d.params.len() - skip, pos)?;
-        let mut found = HashMap::new();
-        let mut unclear = None;
-        for (a, p) in args.iter().zip(&d.params[skip..]) {
-            if types.iter().any(|t| holds(&p.2, &t.1) && !found.contains_key(&t.1)) {
-                match self.type_of(&a.e) {
-                    Some(t) => self.fit(&p.2, &t, &mut found),
-                    None => unclear = unclear.or(Some(&a.e)),
-                }
-            }
-        }
-        let mut given = vec![];
-        for (n, t) in &types {
-            let t = match found.get(t) {
-                Some(t) => t.clone(),
-                None => {
-                    // Its own error says more.
-                    if let Some(e) = unclear {
-                        self.expr(e, None)?;
-                    }
-                    return fail(pos, format!("cannot tell what `{}` of `{}` is here; its parameters are {}", n, d.name,
-                        d.params.iter().map(|p| format!("`{}: {}`", p.0, self.show(&p.2))).collect::<Vec<_>>().join(", ")));
-                }
-            };
-            if holds(&t, &Bad) {
-                return fail(pos, "");
-            }
-            if !self.comparable(&t, &mut vec![]) {
-                return fail(pos, format!("`{}` of `{}` would be `{}`; it can be any type that `==` compares, so nothing with a secret, a result, a function or a capability",
-                    n, d.name, self.show(&t)));
-            }
-            given.push(t);
-        }
+        let pairs: Vec<_> = args.iter().map(|a| &a.e).zip(d.params[skip..].iter().map(|p| p.2.clone())).collect();
+        let params = d.params.iter().map(|p| format!("`{}: {}`", p.0, self.show(&p.2))).collect::<Vec<_>>().join(", ");
+        let unclear = if types.iter().all(|t| d.params.iter().any(|p| self.holds(&p.2, &t.1))) {
+            format!("cannot tell what `{{T}}` of `{}` is here; its parameters are {}", d.name, params)
+        } else {
+            format!("cannot tell what `{{T}}` of `{}` is here; say what it gives, like `let x: {} = ...`", d.name, self.show(&d.ret))
+        };
+        let given = self.infer(&d.name, &types, first.map(|t| (&d.params[0].2, t)), &pairs, want.map(|t| (&d.ret, t)), &unclear, pos)?;
         if let Some(n) = self.versions.get(&(i, given.clone())) {
             return Ok(*n);
         }
         if self.versions.keys().filter(|k| k.0 == i).count() > MAX_VERSIONS {
             return fail(pos, format!("`{}` would be needed for more than {} types; does it call itself with a larger type each time?", d.name, MAX_VERSIONS));
         }
-        let params = d.params.iter().map(|p| (p.0.clone(), p.1, fill(&p.2, &found))).collect();
+        let found = types.into_iter().map(|t| t.1).zip(given.iter().cloned()).collect();
+        let params = d.params.iter().map(|p| (p.0.clone(), p.1, self.fill(&p.2, &found))).collect();
+        let ret = self.fill(&d.ret, &found);
+        self.settle();
         let n = self.fns.len();
-        self.fns.push(FnDef { params, ret: fill(&d.ret, &found), ..d });
+        self.fns.push(FnDef { params, ret, ..d });
         self.versions.insert((i, given.clone()), n);
         // A generic function that calls another with its own `T` needs no code for that.
         if !given.iter().any(|t| self.generic(t)) {
@@ -4280,7 +4467,40 @@ impl<'a> Gen<'a> {
     }
     /// Whether a type parameter is in it.
     fn generic(&self, t: &Ty) -> bool {
-        self.opaque.iter().any(|o| holds(t, &Struct(*o)))
+        match t {
+            Struct(i) => self.structs[*i].generic,
+            Secret(t) | Arr(t) | Opt(t) | Res(t) => self.generic(t),
+            Map(_, t) => self.generic(t),
+            Func(params, ret) => params.iter().any(|t| self.generic(t)) || self.generic(ret),
+            _ => false,
+        }
+    }
+    /// Whether `part`, a type parameter or `Bad`, is `t` or in it, not counting the fields of structs and enums.
+    fn holds(&self, t: &Ty, part: &Ty) -> bool {
+        t == part
+            || match t {
+                Secret(t) | Arr(t) | Opt(t) | Res(t) => self.holds(t, part),
+                Map(k, v) => self.holds(k, part) || self.holds(v, part),
+                Func(params, ret) => params.iter().any(|p| self.holds(p, part)) || self.holds(ret, part),
+                Struct(i) => self.structs[*i].generic && self.structs[*i].args.iter().any(|t| self.holds(t, part)),
+                _ => false,
+            }
+    }
+    /// Puts real types where the type parameters are. New structs in it need `settle`.
+    fn fill(&mut self, t: &Ty, found: &HashMap<Ty, Ty>) -> Ty {
+        match t {
+            Arr(t) => Arr(Box::new(self.fill(t, found))),
+            Opt(t) => Opt(Box::new(self.fill(t, found))),
+            Res(t) => Res(Box::new(self.fill(t, found))),
+            Map(k, v) => Map(k.clone(), Box::new(self.fill(v, found))),
+            Func(params, ret) => Func(params.iter().map(|p| self.fill(p, found)).collect(), Box::new(self.fill(ret, found))),
+            Struct(i) if !self.structs[*i].args.is_empty() => {
+                let (of, args) = (self.structs[*i].of, self.structs[*i].args.clone());
+                let args = args.iter().map(|t| self.fill(t, found)).collect();
+                Struct(self.kind_for(of, args))
+            }
+            t => found.get(t).unwrap_or(t).clone(),
+        }
     }
     /// Finds what the type parameters in `p` stand for, given the type of the argument. The first find counts.
     fn fit(&self, p: &Ty, t: &Ty, found: &mut HashMap<Ty, Ty>) {
@@ -4290,6 +4510,9 @@ impl<'a> Gen<'a> {
             }
             (Arr(p), Arr(t)) | (Opt(p), Opt(t)) | (Res(p), Res(t)) => self.fit(p, t, found),
             (Map(_, p), Map(_, t)) => self.fit(p, t, found),
+            (Struct(p), Struct(t)) if self.structs[*p].of == self.structs[*t].of => {
+                self.structs[*p].args.iter().zip(&self.structs[*t].args).for_each(|(p, t)| self.fit(p, t, found));
+            }
             (Func(ps, p), Func(ts, t)) => {
                 ps.iter().zip(ts).for_each(|(p, t)| self.fit(p, t, found));
                 self.fit(p, t, found)
@@ -4309,7 +4532,7 @@ impl<'a> Gen<'a> {
             self.opaque.insert(self.structs.len());
             self.given.push((n.clone(), Struct(self.structs.len())));
             // One field that nothing can name, as an empty struct would be equal to every other.
-            self.structs.push(StructDef { name: n.clone(), module, private: vec![], pos, fields: vec![(String::new(), Str)] });
+            self.structs.push(StructDef { name: n.clone(), label: n.clone(), module, private: vec![], pos, fields: vec![(String::new(), Str)], args: vec![], of: self.structs.len(), generic: true });
         }
     }
 
@@ -4322,13 +4545,20 @@ impl<'a> Gen<'a> {
             _ => return None,
         };
         match self.names[module].get(n) {
-            Some(Sym::Fn(i)) if matches!(self.fns[*i].params.first(), Some(p) if bare(&p.2) == bare(t)) => Some((*i, module)),
+            Some(Sym::Fn(i)) if matches!(self.fns[*i].params.first(), Some(p) if self.same_def(&p.2, t)) => Some((*i, module)),
             _ => None,
+        }
+    }
+    /// Whether two types come from one definition, like `Queue<int>` and `Queue<T>`.
+    fn same_def(&self, a: &Ty, b: &Ty) -> bool {
+        match (bare(a), bare(b)) {
+            (Struct(a), Struct(b)) => self.structs[*a].of == self.structs[*b].of,
+            (a, b) => a == b,
         }
     }
     fn no_method(&self, t: &Ty, n: &str) -> String {
         if let Some(Sym::Fn(i)) = self.names[self.module].get(n) {
-            if matches!(self.fns[*i].params.first(), Some(p) if bare(&p.2) == bare(t)) {
+            if matches!(self.fns[*i].params.first(), Some(p) if self.same_def(&p.2, t)) {
                 return format!("; only functions of the module that defines the type are its methods, so write `{}({}...)`", n, if self.fns[*i].params[0].1 { "mut " } else { "" });
             }
         }
@@ -4675,12 +4905,12 @@ impl<'a> Gen<'a> {
         Ok(self.held(Res(Box::new(t)), op))
     }
 
-    fn method(&mut self, b: &E, n: &str, args: &[Arg], pos: Pos) -> R<Op> {
+    fn method(&mut self, b: &E, n: &str, args: &[Arg], want: Option<&Ty>, pos: Pos) -> R<Op> {
         let mut_ok = std::mem::take(&mut self.mut_ok);
-        if let Some((i, module)) = self.peek_type(b).and_then(|t| self.own_method(&t, n)) {
+        if let Some((t, (i, module))) = self.peek_type(b).and_then(|t| self.own_method(&t, n).map(|m| (t, m))) {
             if self.fns[i].params[0].1 {
                 self.visible(module, n, pos)?;
-                let i = self.version(i, 1, args, pos)?;
+                let i = self.version(i, Some(&t), args, want, pos)?;
                 return self.invoke(i, First::Place(b), args, mut_ok, pos);
             }
         }
@@ -4700,7 +4930,7 @@ impl<'a> Gen<'a> {
             if self.fns[i].params[0].1 {
                 return fail(pos, format!("`{}` changes its target, so it must be a `var` or part of one", n));
             }
-            let i = self.version(i, 1, args, pos)?;
+            let i = self.version(i, Some(&recv.ty), args, want, pos)?;
             return self.invoke(i, First::Value(recv, b), args, mut_ok, pos);
         }
         self.no_names(args)?;
@@ -5151,28 +5381,6 @@ fn mentions(e: &E, n: &str) -> bool {
     let mut found = false;
     walk(&Node::E(e), &mut |x| found |= matches!(x, Node::E(E { k: Ex::Var(v), .. }) if v == n));
     found
-}
-
-/// Whether `part` is `t` or in it, not counting the fields of structs and enums.
-fn holds(t: &Ty, part: &Ty) -> bool {
-    t == part
-        || match t {
-            Secret(t) | Arr(t) | Opt(t) | Res(t) => holds(t, part),
-            Map(k, v) => holds(k, part) || holds(v, part),
-            Func(params, ret) => params.iter().any(|p| holds(p, part)) || holds(ret, part),
-            _ => false,
-        }
-}
-/// Puts real types where the type parameters are.
-fn fill(t: &Ty, found: &HashMap<Ty, Ty>) -> Ty {
-    match t {
-        Arr(t) => Arr(Box::new(fill(t, found))),
-        Opt(t) => Opt(Box::new(fill(t, found))),
-        Res(t) => Res(Box::new(fill(t, found))),
-        Map(k, v) => Map(k.clone(), Box::new(fill(v, found))),
-        Func(params, ret) => Func(params.iter().map(|p| fill(p, found)).collect(), Box::new(fill(ret, found))),
-        t => found.get(t).unwrap_or(t).clone(),
-    }
 }
 
 fn is_var(e: &E, n: &str) -> bool {

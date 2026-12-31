@@ -107,6 +107,7 @@ impl<'a> Lexer<'a> {
                 self.bump();
                 let ignored = matches!(open.last(), Some(("(", _)) | Some(("[", _)));
                 let ends = match out.last() {
+                    Some((T::P(">" | ">>"), _)) => !ignored && closes_type(&out),
                     Some((T::P(p), _)) => {
                         matches!(*p, ")" | "]" | "}" | "?" | "!" | "return" | "break" | "continue" | "true" | "false")
                     }
@@ -354,6 +355,8 @@ pub enum TyEx {
     Res(Box<TyEx>),
     /// `fn(A, B) -> C`, or without the last for no result.
     Func(Vec<TyEx>, Option<Box<TyEx>>, Pos),
+    /// `Queue<int>`: a name, then what its type parameters are.
+    Of(Box<TyEx>, Vec<TyEx>),
 }
 
 #[derive(Clone, Debug)]
@@ -442,9 +445,9 @@ pub enum Item {
     Use { path: String, alias: String },
     Const { name: String, e: E, private: bool },
     /// The last part of a field tells whether it is private.
-    Struct { name: String, fields: Vec<(String, TyEx, bool)>, private: bool },
+    Struct { name: String, types: Vec<String>, fields: Vec<(String, TyEx, bool)>, private: bool },
     Enum { name: String, variants: Vec<(String, Vec<TyEx>)>, private: bool },
-    /// `types` are the names in `fn f<T, U>(...)`.
+    /// `types` are the names in `fn f<T, U>(...)`, as in `struct Pair<T, U>`.
     Fn { name: String, private: bool, types: Vec<String>, params: Vec<Param>, ret: Option<TyEx>, requires: Vec<E>, ensures: Vec<E>, body: Block, is_test: bool },
 }
 
@@ -495,7 +498,37 @@ pub fn parse(src: &[u8], file: usize) -> Result<Items, Vec<Error>> {
 /// The line of every token, and its text if it is punctuation or a keyword. For `sotto fmt`.
 pub fn outline(src: &[u8]) -> R<Vec<(u32, &'static str)>> {
     let all = tokens(src, 0)?;
-    Ok(all.iter().filter(|t| t.0 != T::Newline && t.0 != T::Eof).map(|(t, pos)| (pos.line, if let T::P(p) = t { *p } else { "" })).collect())
+    let mut out = vec![];
+    for (n, (t, pos)) in all.iter().enumerate() {
+        match t {
+            T::Newline | T::Eof => {}
+            // The end of a type, as in `items: Queue<int>`.
+            T::P(">" | ">>") if all[n + 1].0 == T::Newline => out.push((pos.line, "")),
+            T::P(p) => out.push((pos.line, *p)),
+            _ => out.push((pos.line, "")),
+        }
+    }
+    Ok(out)
+}
+
+/// Whether the `>` at the end is that of a type like `Queue<int>`. A comparison cannot look like one, as they do not chain.
+fn closes_type(t: &[(T, Pos)]) -> bool {
+    let mut open = 0;
+    for n in (0..t.len()).rev() {
+        match &t[n].0 {
+            T::P(">") => open += 1,
+            T::P(">>") => open += 2,
+            T::P("<") => {
+                open -= 1;
+                if open <= 0 {
+                    return open == 0 && n > 0 && matches!(t[n - 1].0, T::Id(_));
+                }
+            }
+            T::Id(_) | T::P("." | "," | "[" | "]" | ":" | "?" | "??" | "!" | "fn" | "(" | ")" | "->" | "secret") => {}
+            _ => return false,
+        }
+    }
+    false
 }
 
 fn tokens(src: &[u8], file: usize) -> R<Vec<(T, Pos)>> {
@@ -658,16 +691,20 @@ impl Parser {
         }
         if self.eat("struct") {
             let name = self.name()?;
+            let types = self.type_names("struct Queue<T> { items: [T] }")?;
             let fields = self.members(|p| {
                 let private = p.private();
                 let n = p.name()?;
                 p.want(":")?;
                 Ok((n, p.ty()?, private))
             })?;
-            return Ok(Item::Struct { name, fields, private });
+            return Ok(Item::Struct { name, types, fields, private });
         }
         if self.eat("enum") {
             let name = self.name()?;
+            if self.is("<") {
+                return fail(self.pos(), "an enum cannot be generic; only structs and functions can");
+            }
             let variants = self.members(|p| {
                 let n = p.name()?;
                 let payload = if p.eat("(") { p.list(")", |p| p.ty())? } else { vec![] };
@@ -677,11 +714,9 @@ impl Parser {
         }
         if self.eat("fn") {
             let name = self.name()?;
-            let pos = self.pos();
-            let angle = self.eat("<");
-            let types = if angle { self.list(">", |p| p.name())? } else { vec![] };
-            if angle && types.is_empty() {
-                return fail(pos, "name a type between `<` and `>`, like `fn first<T>(xs: [T]) -> T?`");
+            let types = self.type_names("fn first<T>(xs: [T]) -> T?")?;
+            if *self.peek() == T::Newline {
+                self.next();
             }
             self.want("(")?;
             let params = self.list(")", |p| p.param())?;
@@ -710,6 +745,19 @@ impl Parser {
             self.pos(),
             format!("expected `fn`, `struct`, `enum`, `const`, `use` or `test`, found {}", describe(self.peek())),
         )
+    }
+
+    /// The `<T, U>` after the name of a definition, if there is one.
+    fn type_names(&mut self, example: &str) -> R<Vec<String>> {
+        let pos = self.pos();
+        if !self.eat("<") {
+            return Ok(vec![]);
+        }
+        let types = self.list(">", |p| p.name())?;
+        if types.is_empty() {
+            return fail(pos, format!("name a type between `<` and `>`, like `{}`", example));
+        }
+        Ok(types)
     }
 
     /// Whether `word` comes next, on this line or a later one.
@@ -777,10 +825,21 @@ impl Parser {
                 t
             } else {
                 let n = p.name()?;
-                if p.eat(".") {
-                    TyEx::Name(Some(n), p.name()?, pos)
+                let t = if p.eat(".") { TyEx::Name(Some(n), p.name()?, pos) } else { TyEx::Name(None, n, pos) };
+                if p.eat("<") {
+                    let mut args = vec![p.ty()?];
+                    while p.eat(",") {
+                        args.push(p.ty()?);
+                    }
+                    // `>>` closes two types, and in `let q: Queue<int>= x` the `=` is not a part of it.
+                    match p.peek() {
+                        T::P(">>") => p.t[p.i].0 = T::P(">"),
+                        T::P(">=") => p.t[p.i].0 = T::P("="),
+                        _ => p.want(">")?,
+                    }
+                    TyEx::Of(Box::new(t), args)
                 } else {
-                    TyEx::Name(None, n, pos)
+                    t
                 }
             };
             if secret {
@@ -1004,7 +1063,11 @@ impl Parser {
                 left = E { pos, k: Ex::Else(Box::new(left), Box::new(right)) };
                 continue;
             }
+            let named = matches!(left.k, Ex::Var(_) | Ex::Field(..));
             let right = self.deeper(|p| p.binary(level + 1))?;
+            if op == "<" && named && matches!(right.k, Ex::Var(_) | Ex::Field(..)) && self.is(">") {
+                return fail(pos, "comparisons cannot be chained; if this is a type, leave out the `<...>`: a call finds it from its arguments, or from a type given to the result");
+            }
             left = E { pos, k: Ex::Bin(op, Box::new(left), Box::new(right)) };
             if level == 4 && matches!(self.peek(), T::P("==" | "!=" | "<" | "<=" | ">" | ">=")) {
                 return fail(self.pos(), "comparisons cannot be chained; join them with `&&`");

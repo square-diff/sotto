@@ -339,7 +339,8 @@ for top, line, why in [
     ("fn f<T>(m: [T: int]) { }", "", "a map key must be"),
     ("fn f<T>(x: secret T) { }", "", "cannot be secret"),
     ("fn f<T>(x: secret [T]) { }", "", "cannot be secret"),
-    ("fn f<T>(x: int) -> T? { return none }", "", "no parameter of `f` uses `T`"),
+    ("fn f<T>(x: int) { }", "", "no parameter of `f` uses `T`"),
+    ("fn f<T>(x: int) -> T? { return none }", "let _ = f(1)", "say what it gives, like `let x: T? = ...`"),
     ("fn f<>(x: int) { }", "", "name a type between"),
     ("fn f<P>(x: P) { }", "", "`P` already means"),
     ("fn f<int>(x: int) { }", "", "`int` already means"),
@@ -360,6 +361,61 @@ for top, line, why in [
 ]:
     code, _, err = generic(top, line)
     assert code == 1 and why in err and err.count(": error: ") == 1, (top, line, err)
+# ---- generic structs, in the same way
+BOX = "struct Box<T> { x: T }"
+for top, line, why in [
+    (BOX, "let b: Box<int> = Box(x: 1.0)", "expected `Box<int>`, found `Box<float>`"),
+    (BOX, "let b: Box = Box(x: 1)", "`Box` is generic, so say what for, like `Box<int>`"),
+    (BOX, "let b: Box<int, int> = Box(x: 1)", "`Box` takes 1 type(s), found 2"),
+    (BOX, "let b: P<int> = P(x: 1)", "`P` is not a generic struct"),
+    (BOX, "let b = Box(1)", "name every field, like `Box(x: ...)`"),
+    (BOX, "let b = Box<int>(x: 1)", "leave out the `<...>`"),
+    (BOX, "let b = Box(x: nope)", "unknown name `nope`"),
+    (BOX, "let b = Box(x: k)", "`T` of `Box` would be `K`; it can be any type that `==` compares"),
+    (BOX, "let b: Box<Files> = Box(x: fs)", "would be `Files`"),
+    (BOX, 'assert Box(x: 1) == Box(x: "s")', "`==` does not work on `Box<int>` and `Box<str>`"),
+    ("struct Box<T> { x: [T] }", "let b = Box(x: [])", "cannot tell what this `[]` holds"),
+    ("struct Box<T> { x: [T], n: int }", "let b = Box(n: 1)", "field `x` of `Box` is missing"),
+    ("struct Box<T> { x: [T], n: int }", "let b = Box(xx: [1], n: 1)", "did you mean `x`?"),
+    ("struct Box<T> { x: int }", "", "no field of `Box` uses `T`"),
+    ("struct Box<> { x: int }", "", "name a type between"),
+    ("struct Box<P> { x: P }", "", "`P` already means"),
+    ("struct Box<T> { x: secret T }", "", "cannot be secret"),
+    ("struct Box<T> { x: Box<T>? }", "", "struct `Box` is recursive"),
+    (BOX + "\nstruct N { b: Box<N> }", "", "struct `N` is recursive"),
+    ("struct A<T> { x: B<int>, v: T }\nstruct B<T> { x: A<str>, v: T }", "", "is recursive"),
+    ("struct Box<T> { x: [Box<[T]>], v: T }", "", "more than 1000 types"),
+    ("struct Box<A, B> { x: [Box<Box<A, B>, Box<A, B>>], a: A, b: B }", "", "more than 1000 types"),
+    ("struct Box<T> { x: [Box<fn(T) -> T>], v: T }", "", "would be `fn(T) -> T`"),
+    ("struct Box<T> { x: [Box<K>], v: T }", "", "would be `K`"),
+    ("struct Box<T> { x: T, y: T }\nstruct Big { %s }\nfn f<T>(xs: [T]) -> Box<T>? { return none }" % ", ".join("f%d: int" % i for i in range(5000)), "let bigs: [Big] = []\n  let _ = f(bigs)", "`Box<Big>` is over 64 KB"),
+    (BOX + "\nfn f<T>(b: Box<T>) -> int { return b.x + 1 }", "", "gen.sot:4:"),
+    (BOX + "\nfn f<T>(x: T) -> Box<T> { return Box(x: 1) }", "", "expected `Box<T>`, found `Box<int>`"),
+    (BOX + "\nfn f(b: Box<int>) -> int { return b.x }", 'let _ = Box(x: "a").f()', "expected `Box<int>`, found `Box<str>`"),
+    (BOX + "\nfn put<T>(b: mut Box<T>, x: T) { b.x = x }", 'var b = Box(x: 1)\n  b.put("s")\n  io.print(str(b.x))', "expected `int`, found `str`"),
+    (BOX + "\nfn f<T>(x: T, n: int) { if n > 0 { f(Box(x: x), n - 1) } }", "f(1, 3)", "more than 100 types"),
+    ("enum Box<T> { X(T) }", "", "an enum cannot be generic"),
+]:
+    code, _, err = generic(top, line)
+    assert code == 1 and why in err and err.count(": error: ") == 1, (top, line, err)
+# A type whose full name would fill the memory.
+write("gen.sot", "struct Two<T> { a: [T], b: [T] }\nfn main() {\n  let x0 = 1\n%s  let y: int = x60\n}\n" % "".join("  let x%d = Two(a: [x%d], b: [x%d])\n" % (i + 1, i, i) for i in range(60)))
+code, _, err = run("check", "gen.sot")
+assert code == 1 and "found `Two<" in err and len(err) < 2000, err
+write("box.sot", "struct Box<T> { private x: T }\nfn box<T>(x: T) -> Box<T> { return Box(x: x) }\nprivate fn hidden<T>(b: Box<T>) -> T { return b.x }\nfn show<T>(b: Box<T>) -> T { return hidden(b) }\n")
+for line, why in [
+    ("let b = box.Box(x: 1)", "`Box` has private fields"),
+    ("let b: box.Box<int> = box.box(1)\n  let _ = b.x", "the field `x` of `Box` is private"),
+    ("let _ = box.box(1).hidden()", "`hidden` is private"),
+    ("let b: box.Box = box.box(1)", "`Box` is generic"),
+    ("let b: box.Box<box.Box<int>> = box.box(box.box(1))\n  assert b.show().show() == 1", None),
+]:
+    write("gen.sot", 'use "box.sot" as box\nfn main() {\n  %s\n}\n' % line)
+    code, _, err = run("check", "gen.sot")
+    assert code == (why is not None) and (why or "") in err, (line, err)
+# `sotto fmt`: a line that ends in the `>` of a type is over; one that ends in a comparison goes on.
+neat = "struct Two<A, B> {\n  a: Two<A, [Two<B, A>]>\n  b: [fn(A, B) -> Two<A, B>]\n  c: Two<A, B>\n}\nfn f(x: int) -> bool {\n  return x >\n    1\n}\n"
+write("gen.sot", neat.replace("\n  ", "\n").replace("\n  ", "\n")); run("fmt", "gen.sot"); assert open("gen.sot").read() == neat, open("gen.sot").read()
 write("gen.sot", "fn main<T>(io: Console) { }\n"); assert "`main` cannot be generic" in run("check", "gen.sot")[2]
 assert "`f` is never used" in generic("fn f<T>(x: T) { }")[2]
 # Nested calls take the types of their arguments from within; that may not double the work at each level.
