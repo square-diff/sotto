@@ -99,7 +99,7 @@ private fn check(n: int) -> bool { return n <= LIMIT }
 struct Account { owner: str, private balance: int }
 ```
 
-`private` goes before `fn`, `struct`, `enum`, `const` or a field of a struct. Other modules cannot name a private definition, nor read, change or give a private field. So only its own module can make a struct that has one. They can still hold, pass on and compare such values, and `match` on an enum with a private name that a function gave them. Contracts and tests of the module itself see everything. `private` is not a keyword, so it can also be a name.
+`private` goes before `fn`, `struct`, `enum`, `interface`, `const` or a field of a struct. Other modules cannot name a private definition, nor read, change or give a private field. So only its own module can make a struct that has one. They can still hold, pass on and compare such values, and `match` on an enum with a private name that a function gave them. Contracts and tests of the module itself see everything. `private` is not a keyword, so it can also be a name.
 
 ### Methods
 
@@ -113,7 +113,7 @@ Shape.Circle(2.0).area()        // area(Shape.Circle(2.0))
 - `f` is a method if its first parameter has that type, also as `mut` or `secret`. Nothing else has to be declared. A function of another module that takes the type is not one, and `private` functions are methods only inside their module. `ErrorKind` has none.
 - If the first parameter is `mut`, `x` must be a `var` or part of one. It is changed without a `mut` at the call, as with `xs.push(v)`, the call must stand alone, and the other arguments cannot use `x`.
 - A field that holds a function goes before a method of the same name.
-- There are no classes, no inheritance and no interfaces: the type of `x` alone tells which function runs.
+- There are no classes and no inheritance: the type of `x` alone tells which function runs.
 
 ### Generic functions
 
@@ -127,7 +127,7 @@ let at = index_of(["a", "b"], "b")   // T is str
 
 - The arguments of a call tell what each type parameter is, from left to right. An argument without a type of its own, like `[]` or `none`, tells nothing. What they leave open, the type that is wanted from the call tells, as in `let xs: [int] = empty()`. So each type parameter must be in the type of a parameter or of the result. Types cannot be given at the call.
 - A type parameter stands for any type that `==` can compare. So it cannot be or hold a secret, a result, a function or a capability. It cannot be the key of a map.
-- The body is checked once, where it is written, and must work for every such type. A value of type `T` can be stored, passed on and compared with `==` and `!=`.
+- The body is checked once, where it is written, and must work for every such type. A value of type `T` can be stored, passed on and compared with `==` and `!=`. With an interface it can do more.
 - The compiler makes a version for each type in use, up to 100 for one function, so a generic function is as fast as one written by hand. `sotto prove` counts a check as proved if it is proved in every version.
 - `sort_by` does not take a generic function, and `main` cannot be one.
 
@@ -150,6 +150,30 @@ let p = Pair(a: 1, b: "x")   // Pair<int, str>
 - Functions of its module that take one first are its methods. One that takes a `Queue<int>` can only be called on that.
 - It can hold itself through an array, a map or an enum, like `struct Tree<T> { value: T, kids: [Tree<T>] }`. One struct can be used for up to 1000 types, counting those in generic functions.
 - Enums cannot be generic.
+
+### Interfaces
+
+```
+interface Priced { fn price(x: Self) -> int }
+
+fn total<T: Priced>(xs: [T]) -> int {
+  var sum = 0
+  for x in xs { sum += x.price() }
+  return sum
+}
+
+fn largest<T: Ordered>(xs: [T]) -> T? { ... if best.before(x) { best = x } ... }
+```
+
+- `<T: Priced>` lets a generic function call what the interface lists, as methods of `T`. `Self` is the type that fits, and the first parameter of each function must be one.
+- A type fits if the module that defines it has each of these functions, not `private`, with exactly these types and without a `requires` or `mut`. Nothing says so at the type; if it does not fit, the error at the call tells what is missing. The names of the parameters do not matter.
+- A type with a field of that name that holds a function does not fit, because the field goes first.
+- For a generic struct the function can be generic too, and ask for an interface itself: with `fn before<T: Ordered>(a: Box<T>, b: Box<T>) -> bool`, a `Box<int>` fits `Ordered`.
+- `Ordered` is built in, unless the module has its own. It is `interface Ordered { fn before(a: Self, b: Self) -> bool }`. `int`, `float` and `str` have `before`, which is `<`; they fit no interface that asks for more. `<` itself never calls a function.
+- The compiler makes a version for each type, so such a call costs the same as any other, and it is known which function runs.
+- An interface is not a type, so there are no values or lists of different types that fit it. Use an enum.
+- A function in an interface cannot take or give a capability, so what `sotto audit` shows is complete.
+- A type parameter has one interface at most. Those of a struct have none; its functions can ask for one. `interface` and `Self` are not keywords, so they can also be names.
 
 ### Function values
 
@@ -298,7 +322,8 @@ Changes made through a `mut` parameter are visible to the caller at once, whatev
 ## 7. Built-in methods
 
 - `str`: `len()`, `find(sub) -> int?` (first match), `contains(sub)`, `starts_with(p)`, `ends_with(p)`, `split(sep) -> [str]` (traps on an empty separator), `replace(from, to)` (every match; traps on an empty `from`), `trim()` (ASCII whitespace), `lower()`, `upper()` (ASCII only), `pad_left(n)`, `pad_right(n)` (add spaces up to `n` bytes)
-- `[T]`: `len()`, `contains(v)` (for elements that `==` works on), `push(v)`, `pop() -> T?`, `insert(i, v)` (before the element at `i`, or at the end when `i` is `len()`), `reverse()`, `sort()` (ascending, for `int float str`, never secrets), `sort_by(before)`; `join(sep) -> str` for `[str]`
+- `int`, `float`, `str`: `before(other)`, the same as `<`
+- `[T]`: `len()`, `contains(v)` (for elements that `==` works on), `push(v)`, `pop() -> T?`, `insert(i, v)` (before the element at `i`, or at the end when `i` is `len()`), `reverse()`, `sort()` (ascending, for `int float str` and types that fit `Ordered`, never secrets), `sort_by(before)`; `join(sep) -> str` for `[str]`
 - `[K: V]`: `len()`, `has(k)`, `keys() -> [K]`, `remove(k) -> V?`; `m[k] = v` inserts or replaces, and a replaced key keeps its position
 
 A value in a map is changed by reading it, changing the copy and storing it: `var v = m[k] ?? []`, `v.push(x)`, `m[k] = v`. The compiler does this in place, without copying the value, when all of these hold. Otherwise the result is the same, but each round copies the value.
@@ -534,4 +559,4 @@ chmod +x .git/hooks/pre-merge-commit
 
 ## 12. Not in 0.8
 
-Generic enums, bounds on type parameters, interfaces, closures, threads, HTTP servers and other network protocols, a package manager.
+Generic enums, values of an interface type, closures, threads, HTTP servers and other network protocols, a package manager.

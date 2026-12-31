@@ -447,8 +447,9 @@ pub enum Item {
     /// The last part of a field tells whether it is private.
     Struct { name: String, types: Vec<String>, fields: Vec<(String, TyEx, bool)>, private: bool },
     Enum { name: String, variants: Vec<(String, Vec<TyEx>)>, private: bool },
-    /// `types` are the names in `fn f<T, U>(...)`, as in `struct Pair<T, U>`.
-    Fn { name: String, private: bool, types: Vec<String>, params: Vec<Param>, ret: Option<TyEx>, requires: Vec<E>, ensures: Vec<E>, body: Block, is_test: bool },
+    Interface { name: String, fns: Vec<(Pos, String, Vec<Param>, Option<TyEx>)>, private: bool },
+    /// `types` are the names in `fn f<T, U: Ordered>(...)`, each with its interface if it has one.
+    Fn { name: String, private: bool, types: Vec<(String, Option<TyEx>)>, params: Vec<Param>, ret: Option<TyEx>, requires: Vec<E>, ensures: Vec<E>, body: Block, is_test: bool },
 }
 
 // ---------------------------------------------------------------- parser
@@ -568,7 +569,7 @@ impl Parser {
                 T::P(")" | "]" | "}") => open -= 1,
                 _ => {}
             }
-            if ended && open == 0 && (self.private_ahead() || ["fn", "struct", "enum", "const", "use", "test"].iter().any(|w| self.is(w))) {
+            if ended && open == 0 && (self.private_ahead() || self.interface_ahead() || ["fn", "struct", "enum", "const", "use", "test"].iter().any(|w| self.is(w))) {
                 return;
             }
         }
@@ -673,6 +674,10 @@ impl Parser {
         self.i += private as usize;
         private
     }
+    /// `interface` is not a keyword either.
+    fn interface_ahead(&self) -> bool {
+        *self.peek() == T::Id("interface".into()) && matches!(self.t.get(self.i + 1), Some((T::Id(_), _)))
+    }
     fn item(&mut self) -> R<Item> {
         let pos = self.pos();
         let private = self.private();
@@ -691,7 +696,12 @@ impl Parser {
         }
         if self.eat("struct") {
             let name = self.name()?;
+            let pos = self.pos();
             let types = self.type_names("struct Queue<T> { items: [T] }")?;
+            if types.iter().any(|t| t.1.is_some()) {
+                return fail(pos, "a struct cannot ask for an interface; its functions can, like `fn add<T: Ordered>(q: mut Queue<T>, x: T)`");
+            }
+            let types = types.into_iter().map(|t| t.0).collect();
             let fields = self.members(|p| {
                 let private = p.private();
                 let n = p.name()?;
@@ -711,6 +721,26 @@ impl Parser {
                 Ok((n, payload))
             })?;
             return Ok(Item::Enum { name, variants, private });
+        }
+        if self.interface_ahead() {
+            self.next();
+            let name = self.name()?;
+            let fns = self.members(|p| {
+                let pos = p.pos();
+                p.want("fn")?;
+                let name = p.name()?;
+                p.want("(")?;
+                let params = p.list(")", |p| p.param())?;
+                if let Some(p) = params.iter().find(|p| p.is_mut) {
+                    return fail(p.pos, "a function in an interface cannot have a `mut` parameter; it can return the new value");
+                }
+                let ret = if p.eat("->") { Some(p.ty()?) } else { None };
+                if p.is("{") || p.clause_ahead("requires") || p.clause_ahead("ensures") {
+                    return fail(p.pos(), "an interface only says what a function takes and gives; what it does stands in the module of each type");
+                }
+                Ok((pos, name, params, ret))
+            })?;
+            return Ok(Item::Interface { name, fns, private });
         }
         if self.eat("fn") {
             let name = self.name()?;
@@ -743,17 +773,24 @@ impl Parser {
         }
         fail(
             self.pos(),
-            format!("expected `fn`, `struct`, `enum`, `const`, `use` or `test`, found {}", describe(self.peek())),
+            format!("expected `fn`, `struct`, `enum`, `interface`, `const`, `use` or `test`, found {}", describe(self.peek())),
         )
     }
 
     /// The `<T, U>` after the name of a definition, if there is one.
-    fn type_names(&mut self, example: &str) -> R<Vec<String>> {
+    fn type_names(&mut self, example: &str) -> R<Vec<(String, Option<TyEx>)>> {
         let pos = self.pos();
         if !self.eat("<") {
             return Ok(vec![]);
         }
-        let types = self.list(">", |p| p.name())?;
+        let types = self.list(">", |p| {
+            let name = p.name()?;
+            let limit = if p.eat(":") { Some(p.ty()?) } else { None };
+            if p.is("+") {
+                return fail(p.pos(), "a type parameter can have one interface; write one that has the functions of both");
+            }
+            Ok((name, limit))
+        })?;
         if types.is_empty() {
             return fail(pos, format!("name a type between `<` and `>`, like `{}`", example));
         }

@@ -1,0 +1,24 @@
+// Types that fit interfaces, and an interface for other modules.
+interface Priced {
+  fn price(x: Self) -> int
+  fn cheaper(a: Self, b: Self) -> bool
+}
+struct Item { name: str, cost: int }
+struct Offer<T> { what: T, off: int }
+enum Ticket { Free, Paid(int) }
+
+fn price(i: Item) -> int { return i.cost }
+fn cheaper(a: Item, b: Item) -> bool { return a.cost < b.cost }
+fn before(a: Item, b: Item) -> bool { return a.name.before(b.name) }
+
+fn total<T: Priced>(xs: [T]) -> int {
+  var sum = 0
+  for x in xs { sum += x.price() }
+  return sum
+}
+fn cheapest<T: Priced>(xs: [T]) -> T? {
+  if xs.len() == 0 { return none }
+  var best = xs[0]
+  for x in xs { if x.cheaper(best) { best = x } }
+  return some(best)
+}

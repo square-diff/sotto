@@ -416,6 +416,87 @@ for line, why in [
 # `sotto fmt`: a line that ends in the `>` of a type is over; one that ends in a comparison goes on.
 neat = "struct Two<A, B> {\n  a: Two<A, [Two<B, A>]>\n  b: [fn(A, B) -> Two<A, B>]\n  c: Two<A, B>\n}\nfn f(x: int) -> bool {\n  return x >\n    1\n}\n"
 write("gen.sot", neat.replace("\n  ", "\n").replace("\n  ", "\n")); run("fmt", "gen.sot"); assert open("gen.sot").read() == neat, open("gen.sot").read()
+# ---- interfaces, in the same way
+ASK = "interface Priced { fn price(x: Self) -> int }\nfn f<T: Priced>(x: T) -> int { return x.price() }"
+for top, line, why in [
+    (ASK, "let _ = f(P(x: 1))", "`T` of `f` would be `P`, which does not fit `Priced`: `gen.sot`, which defines it, has no `fn price(x: P) -> int`"),
+    (ASK, "let _ = f(1)", "it needs `fn price(x: int) -> int`, and only structs and enums have functions of their own"),
+    (ASK, "let _ = f([P(x: 1)])", "only structs and enums have functions"),
+    (ASK, "let _ = f(k)", "it can be any type that `==` compares"),
+    (ASK + "\nfn price(p: P) -> float { return 1.0 }", "let _ = f(P(x: 1))", "it needs `fn price(x: P) -> int`, not `fn price(p: P) -> float`"),
+    (ASK + "\nfn price(p: P, n: int) -> int { return n }", "let _ = f(P(x: 1))", "not `fn price(p: P, n: int) -> int`"),
+    (ASK + "\nfn price(p: mut P) -> int { p.x = 1\n return 1 }", "let _ = f(P(x: 1))", "not `fn price(p: mut P) -> int`"),
+    (ASK + "\nfn price(p: P, io: Console) -> int { io.print(str(p.x))\n return 1 }", "let _ = f(P(x: 1))", "not `fn price(p: P, io: Console) -> int`"),
+    (ASK + "\nfn price(p: P) -> int requires p.x > 0 { return p.x }", "let _ = f(P(x: 1))", "`price` has a `requires`"),
+    (ASK + "\nprivate fn price(p: P) -> int { return p.x }", "let _ = f(P(x: 1))", "`price` is private"),
+    (ASK + "\nstruct Q { n: int }\nfn price(p: P) -> int { return p.x }", "let _ = f(Q(n: 1))", "has no `fn price(x: Q) -> int`"),
+    (ASK + "\nfn g<T>(x: T) -> int { return f(x) }", "", "so give `T` an interface that has it"),
+    (ASK + "\nfn g<T: Ordered>(x: T) -> int { return f(x) }", "", "so give `T` an interface that has it"),
+    (ASK + "\nstruct Box<T> { x: T }\nfn price<T: Priced>(b: Box<T>) -> int { return b.x.price() }", "let _ = f(Box(x: Box(x: 1)))", "its `price` needs `Box<int>` to fit `Priced`: its `price` needs `int` to fit `Priced`"),
+    (ASK + "\nstruct Box<T> { x: T }\nfn price(b: Box<int>) -> int { return b.x }", 'let _ = f(Box(x: "s"))', "it needs `fn price(x: Box<str>) -> int`, not `fn price(b: Box<int>) -> int`"),
+    (ASK, "let x: Priced = P(x: 1)", "`Priced` is an interface, not a type"),
+    (ASK, "let x: [Priced] = []", "use an enum"),
+    (ASK, "let x = Priced(x: 1)", "`Priced` is an interface, so there is nothing to call"),
+    ("fn f<T: P>(x: T) { }", "", "`P` is not an interface"),
+    ("fn f<T: Orderd>(x: T) { }", "", "`Orderd` is not an interface; did you mean `Ordered`?"),
+    ("fn f<T: int>(x: T) { }", "", "`int` is not an interface"),
+    ("fn f<T: [Ordered]>(x: T) { }", "", "must be the name of an interface"),
+    ("fn f<T: nope.Ordered>(x: T) { }", "", "unknown module `nope`"),
+    ("fn f<T: Ordered + P>(x: T) { }", "", "can have one interface"),
+    ("fn f<T: Ordered>(x: T) -> bool { return x < x }", "", "write `a.before(b)`"),
+    ("fn f<T: Ordered>(x: T) -> bool { return x.after(x) }", "", "`T` has no method `after`; its interface has before"),
+    ("fn f<T>(x: T) -> bool { return x.before(x) }", "", "unless it has an interface with `before`"),
+    ("fn f<T: Ordered>(x: T) -> bool { return x.before(1) }", "", "expected `T`, found `int`"),
+    ("fn f<T: Ordered>(x: T) -> bool { return x.before(x) }", "let _ = f(true)", "`T` of `f` would be `bool`, which does not fit `Ordered`"),
+    ("struct Box<T: Ordered> { x: T }", "", "a struct cannot ask for an interface"),
+    ("interface A { }", "", "needs at least one function"),
+    ("interface A { fn f(x: Self) }\ninterface A { fn f(x: Self) }", "", "already defined"),
+    ("interface A { fn f(x: Self)\n fn f(x: Self) }", "", "cannot be declared twice"),
+    ("interface A { fn f() -> Self }", "", "the first parameter of `f` must be a `Self`"),
+    ("interface A { fn f(x: [Self]) }", "", "the first parameter of `f` must be a `Self`"),
+    ("interface A { fn f(x: mut Self) }", "", "cannot have a `mut` parameter"),
+    ("interface A { fn f(x: Self) { } }", "", "only says what a function takes and gives"),
+    ("interface A { fn f(x: Self) -> int\n ensures result > 0 }", "", "only says what a function takes and gives"),
+    ("interface A { fn f(x: Self, io: Console) }", "", "`f` takes or gives a capability"),
+    ("struct Kit { fs: Files }\ninterface A { fn f(x: Self) -> [Kit] }", "", "`f` takes or gives a capability"),
+    ("interface A { fn f(x: Self) -> nope }", "", "unknown type `nope`"),
+    ("fn f(x: Self) { }", "", "unknown type `Self`"),
+    ("struct R { before: fn(int) -> int, n: int }\nfn before(a: R, b: R) -> bool { return a.n < b.n }\nfn id(n: int) -> int { return n }", "var xs = [1]\n xs.sort()\n var rs = [R(before: id, n: xs[0])]\n rs.sort()\n io.print(str(rs[0].n))", "its field `before` goes before a function of that name"),
+    ("", "var ps = [P(x: 1)]\n ps.sort()\n io.print(str(ps[0].x))", "types that fit `Ordered`, not `P`: `gen.sot`, which defines it, has no `fn before(a: P, b: P) -> bool`; or use `sort_by`"),
+    ("", "var ps = [[1]]\n ps.sort()\n io.print(str(ps[0][0]))", "use `sort_by`"),
+    ("", "var ks = [k.k]\n ks.sort()\n io.print(str(ks.len()))", "sorting secrets would reveal their order"),
+    ("", "let _ = k.k.before(\"a\")", "`secret str` has no method `before`"),
+]:
+    code, _, err = generic(top, line)
+    assert code == 1 and why in err and err.count(": error: ") == 1, (top, line, err)
+# `interface`, `Self` and `Ordered` can still be names, and a function that only a generic one calls is in use.
+write("gen.sot", """struct Self { interface: int }
+struct Ordered { n: int }
+interface Same { fn same(a: Self, b: Self) -> bool }
+struct P { x: int }
+fn same(a: P, b: P) -> bool { return a.x == b.x }
+fn both<T: Same>(a: T, b: T) -> bool { return a.same(b) }
+fn main(io: Console) {
+  let interface = Self(interface: 1)
+  io.print(str(interface.interface + Ordered(n: 1).n))
+  assert both(P(x: 1), P(x: 1))
+}
+""")
+code, out, err = run("run", "gen.sot"); assert (code, out, err) == (0, "2\n", ""), (code, out, err)
+# Types that hold one another do not make finding out whether they fit take exponential time.
+write("gen.sot", "struct Two<A, B> { a: [A], b: [B] }\nfn before<A: Ordered, B: Ordered>(x: Two<A, B>, y: Two<A, B>) -> bool { return x.a[0].before(y.a[0]) || x.b[0].before(y.b[0]) }\n"
+    "fn main() {\n  let x0 = 1\n%s  assert !x25.before(x25)\n  var all = [x40]\n  all.sort()\n  assert all.len() == 1\n}\n" % "".join("  let x%d = Two(a: [x%d], b: [x%d])\n" % (i + 1, i, i) for i in range(40)))
+start = time.time(); code, _, err = run("check", "gen.sot"); assert code == 0 and time.time() - start < 5, (err, time.time() - start)
+# In another module, and what is private there.
+write("ask.sot", "interface Named { fn name(x: Self) -> str }\nprivate interface Inner { fn name(x: Self) -> str }\nfn say<T: Inner>(x: T) -> str { return x.name() }\n")
+for limit, why in [("ask.Named", None), ("ask.Inner", "`Inner` is private"), ("ask.Nope", "`Nope` is not an interface")]:
+    write("gen.sot", 'use "ask.sot" as ask\nstruct P { n: str }\nfn name(p: P) -> str { return p.n }\nfn twice<T: %s>(x: T) -> str { return x.name() + ask.say(x) }\nfn main(io: Console) { io.print(twice(P(n: "a"))) }\n' % limit)
+    code, _, err = run("check", "gen.sot")
+    assert code == (why is not None) and (why or "") in err, (limit, err)
+neat = "private interface Priced {\n  fn price(x: Self) -> [int]\n  fn name(x: Self, y: Self) -> str?\n}\nfn f<T: Priced>(x: T) {\n}\n"
+write("gen.sot", neat.replace("\n  ", "\n")); run("fmt", "gen.sot"); assert open("gen.sot").read() == neat, open("gen.sot").read()
+write("gen.sot", "interface A { fn f(x: Self) -> int }\nfn main() { }\n"); write("gen2.sot", "interface A { fn f(x: Self) -> str }\nfn main() { }\n")
+assert "changed  interface A" in run("diff", "gen.sot", "gen2.sot")[1]
 write("gen.sot", "fn main<T>(io: Console) { }\n"); assert "`main` cannot be generic" in run("check", "gen.sot")[2]
 assert "`f` is never used" in generic("fn f<T>(x: T) { }")[2]
 # Nested calls take the types of their arguments from within; that may not double the work at each level.

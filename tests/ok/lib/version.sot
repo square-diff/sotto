@@ -1,0 +1,2 @@
+struct Tagged<T> { value: T, tag: str }
+fn before<T: Ordered>(a: Tagged<T>, b: Tagged<T>) -> bool { return a.value.before(b.value) }

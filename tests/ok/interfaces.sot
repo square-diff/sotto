@@ -1,0 +1,94 @@
+// What a generic function can ask of a type.
+use "lib/shop.sot" as shop
+use "lib/heap.sot" as heap
+use "lib/version.sot" as version
+
+private interface Shown { fn text(x: Self) -> str }
+interface Sized {
+  fn size(x: Self) -> int
+  fn parts(x: Self, more: [Self], f: fn(Self) -> int) -> Pair<Self, [Self]>?
+}
+struct Pair<A, B> { a: A, b: B }
+struct Point { x: int, y: int }
+enum Level { Low, High(int) }
+
+fn text(p: Point) -> str { return "({p.x}, {p.y})" }
+fn before(a: Level, b: Level) -> bool { return a.rank() < b.rank() }
+fn rank(l: Level) -> int { match l { Low => return 0 High(n) => return n } }
+fn show_all<T: Shown>(xs: [T]) -> str {
+  var out = ""
+  for x in xs { out += x.text() }
+  return out
+}
+fn largest<T: Ordered>(xs: [T]) -> T? {
+  if xs.len() == 0 { return none }
+  var best = xs[0]
+  for x in xs { if best.before(x) { best = x } }
+  return some(best)
+}
+fn sorted<T: Ordered>(xs: [T]) -> [T] {
+  var out = xs
+  out.sort()
+  return out
+}
+// Its own `T` goes on to another function that asks for the same.
+fn ends<T: Ordered>(xs: [T]) -> [T] {
+  let all = sorted(xs)
+  return [all[0], largest(all) ?? all[0]]
+}
+fn label<T: shop.Priced>(x: T) -> str { return "{x.price()}/{shop.total([x, x])}" }
+fn same_or_less<T: Ordered>(a: T, b: T) -> bool
+  ensures result == !b.before(a)
+{ return !b.before(a) }
+fn count<T: Sized>(x: T, xs: [T], f: fn(T) -> int) -> int {
+  match x.parts(xs, f) { some(p) => return p.a.size() + p.b.len() none => return x.size() }
+}
+fn size(p: Point) -> int { return p.x + p.y }
+fn parts(p: Point, more: [Point], f: fn(Point) -> int) -> Pair<Point, [Point]>? {
+  if f(p) == 0 { return none }
+  return some(Pair(a: Point(x: p.x, y: f(p)), b: more))
+}
+fn half(p: Point) -> int { return p.size() / 2 }
+
+fn main(io: Console) {
+  io.print("{largest([3, 9, 4]) ?? 0} {largest([1.5, 0.5]) ?? 0.0} {largest(["b", "c", "a"]) ?? ""}")
+  assert largest(["x"][0..0]) == none
+  assert 1.before(2) && !2.before(2) && "a".before("b") && !1.5.before(0.5)
+  io.print(show_all([Point(x: 1, y: 2), Point(x: 3, y: 4)]))
+
+  io.print("{count(Point(x: 3, y: 4), [Point(x: 0, y: 0)], half)} {count(Point(x: 1, y: 0), [], half)}")
+
+  let items = [shop.Item(name: "pen", cost: 3), shop.Item(name: "cup", cost: 9), shop.Item(name: "bag", cost: 1)]
+  io.print("{shop.total(items)} {(shop.cheapest(items) ?? items[0]).name} {label(items[1])}")
+  var own = items
+  own.sort()
+  for i in own { io.write("{i.name} ") }
+  for i in ends(items) { io.write("{i.name} ") }
+  io.print("")
+
+  var levels = [Level.High(5), Level.Low, Level.High(2)]
+  levels.sort()
+  assert levels == [Level.Low, Level.High(2), Level.High(5)]
+  assert sorted([3, 1, 2]) == [1, 2, 3] && ends(["b", "a", "c"]) == ["a", "c"]
+  assert same_or_less(1, 1) && same_or_less(levels[0], levels[2]) && !same_or_less("b", "a")
+
+  // A generic struct with functions that ask for more than others.
+  var h: heap.Heap<int> = heap.new()
+  for n in [5, 2, 8, 1, 9, 3] { h.add(n) }
+  while h.size() > 0 {
+    let n = h.take() ?? 0
+    io.write("{n} ")
+  }
+  io.print("")
+  var names = heap.of(items)
+  let first = names.take()
+  assert first == some(items[2])
+
+  // The generic struct itself fits, if what it holds does.
+  let a = version.Tagged(value: 2, tag: "a")
+  let b = version.Tagged(value: 1, tag: "b")
+  assert largest([b, a, b]) == some(a)
+  let c = version.Tagged(value: a, tag: "c")
+  let d = version.Tagged(value: b, tag: "d")
+  assert sorted([c, d]) == [d, c]
+}

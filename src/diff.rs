@@ -36,12 +36,13 @@ fn def(module: &str, pos: Pos, item: &Item, to: usize) -> Def {
         Item::Const { name, .. } => ("const", name.clone()),
         Item::Struct { name, .. } => ("struct", name.clone()),
         Item::Enum { name, .. } => ("enum", name.clone()),
+        Item::Interface { name, .. } => ("interface", name.clone()),
         Item::Fn { name, is_test: true, .. } => ("test", format!("{:?}", name)),
         Item::Fn { name, .. } => ("fn", name.clone()),
     };
     // Two constants with the same value are not one that was renamed.
     let nameless = match item {
-        Item::Struct { name, .. } | Item::Enum { name, .. } | Item::Fn { name, .. } => {
+        Item::Struct { name, .. } | Item::Enum { name, .. } | Item::Interface { name, .. } | Item::Fn { name, .. } => {
             let own = format!("{:?}", name);
             let mut s = code.replacen(&format!("name: {}", own), "name: ", 1);
             for before in ["Var(", "Name(None, "] {
